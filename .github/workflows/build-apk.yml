@@ -54,11 +54,12 @@ jobs:
           fi
 
       - name: Configurar Android SDK y NDK 28.2.13676358
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
 
-      - name: Instalar plataforma Android 35 y NDK
+      - name: Exportar ANDROID_NDK_HOME
         run: |
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Configurar Gradle 9.6.0 con caché habilitada
