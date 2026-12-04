@@ -134,7 +134,9 @@ pub fn inspect_iso_reader<R: Read + Seek>(
         ));
     }
 
-    let volume_id = String::from_utf8_lossy(&pvd[40..72]).trim().to_string();
+    let volume_id = String::from_utf8_lossy(&pvd[40..72])
+        .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+        .to_string();
     // Registro raíz dentro del PVD en el byte 156
     let root_lba = u32::from_le_bytes(pvd[158..162].try_into().unwrap());
     let root_size = u32::from_le_bytes(pvd[166..170].try_into().unwrap());
