@@ -10,7 +10,11 @@ plugins {
 
 android {
     namespace = "com.novaportable.app"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     ndkVersion = "28.2.13676358"
 
     defaultConfig {

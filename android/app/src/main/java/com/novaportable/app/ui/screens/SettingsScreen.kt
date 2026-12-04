@@ -14,13 +14,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +38,7 @@ import kotlin.math.roundToInt
  * Pantalla 4 (Ajustes): Configuración modular de renderizado, escalado de resolución,
  * controles en pantalla, carpeta guardada y acceso al popup "Acerca de".
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     state: EmulatorUiState,
@@ -97,31 +101,50 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                val scaleSliderState = rememberSliderState(
+                    value = state.settings.resolutionScale.toFloat(),
+                    valueRange = 1f..4f,
+                    steps = 2
+                )
+                LaunchedEffect(state.settings.resolutionScale) {
+                    scaleSliderState.value = state.settings.resolutionScale.toFloat()
+                }
                 Text(
                     text = "Resolución interna: ${state.settings.resolutionScale}x (${state.settings.resolutionScale * 480}×${state.settings.resolutionScale * 272})",
                     color = ConsoleColors.TextPrimary,
                     fontSize = 13.sp
                 )
                 Slider(
-                    value = state.settings.resolutionScale.toFloat(),
-                    onValueChange = { onScaleChange(it.roundToInt()) },
-                    valueRange = 1f..4f,
-                    steps = 2,
+                    state = scaleSliderState,
+                    onValueChange = {
+                        scaleSliderState.value = it
+                        onScaleChange(it.roundToInt())
+                    },
                     colors = SliderDefaults.colors(
                         thumbColor = ConsoleColors.AccentAmber,
                         activeTrackColor = ConsoleColors.AccentAmber
                     )
                 )
+
+                val frameSkipSliderState = rememberSliderState(
+                    value = state.settings.frameSkip.toFloat(),
+                    valueRange = 0f..3f,
+                    steps = 2
+                )
+                LaunchedEffect(state.settings.frameSkip) {
+                    frameSkipSliderState.value = state.settings.frameSkip.toFloat()
+                }
                 Text(
                     text = "Salto de fotogramas (Frameskip): ${state.settings.frameSkip}",
                     color = ConsoleColors.TextPrimary,
                     fontSize = 13.sp
                 )
                 Slider(
-                    value = state.settings.frameSkip.toFloat(),
-                    onValueChange = { onFrameSkipChange(it.roundToInt()) },
-                    valueRange = 0f..3f,
-                    steps = 2,
+                    state = frameSkipSliderState,
+                    onValueChange = {
+                        frameSkipSliderState.value = it
+                        onFrameSkipChange(it.roundToInt())
+                    },
                     colors = SliderDefaults.colors(
                         thumbColor = ConsoleColors.AccentCyan,
                         activeTrackColor = ConsoleColors.AccentCyan
