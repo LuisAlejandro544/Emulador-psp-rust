@@ -16,14 +16,14 @@ if [ "$BUILD_MODE" = "release" ]; then
   cargo ndk \
     -t armeabi-v7a \
     -t arm64-v8a \
-    -p 26 \
+    --platform 26 \
     -o "$JNI_OUT_DIR" \
     build --release
 else
   cargo ndk \
     -t armeabi-v7a \
     -t arm64-v8a \
-    -p 26 \
+    --platform 26 \
     -o "$JNI_OUT_DIR" \
     build
 fi

@@ -61,6 +61,8 @@ jobs:
       - name: Exportar ANDROID_NDK_HOME
         run: |
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Configurar Gradle 9.6.0 con caché habilitada
         uses: gradle/actions/setup-gradle@v4
