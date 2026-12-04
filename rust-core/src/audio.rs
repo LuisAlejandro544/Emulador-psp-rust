@@ -71,7 +71,7 @@ impl AaudioSession {
                     .direction(AudioDirection::Output)
                     .sharing_mode(AudioSharingMode::Shared)
                     .performance_mode(AudioPerformanceMode::LowLatency)
-                    .format(AudioFormat::I16)
+                    .format(AudioFormat::PCM_I16)
                     .sample_rate(AUDIO_SAMPLE_RATE as i32)
                     .channel_count(AUDIO_CHANNELS as i32)
                     .data_callback(Box::new(move |_stream, audio_data: *mut c_void, num_frames: i32| {
