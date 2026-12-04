@@ -1,0 +1,6 @@
+{
+  "name": "NovaPortable Core",
+  "description": "Emulador portátil en Rust 1.100.1 y Android APK con entorno web Hello World.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

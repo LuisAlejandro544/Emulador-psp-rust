@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.NovaPortable" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

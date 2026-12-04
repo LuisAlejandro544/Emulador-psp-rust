@@ -1,0 +1,83 @@
+name: Compilar APK Debug Android + Rust 1.100.1
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17 (incluye keytool para firma Debug)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar Rust 1.100.1 con targets ARM 32 y 64 bits
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.1'
+          targets: aarch64-linux-android,armv7-linux-androideabi
+          components: rustfmt,clippy
+
+      - name: Cache de dependencias y compilación Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+
+      - name: Cache de cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-4.1.2-${{ runner.os }}
+
+      - name: Descargar dependencias Rust (cargo fetch) y verificar pruebas unitarias
+        working-directory: rust-core
+        run: |
+          cargo fetch
+          cargo check
+          cargo test
+          cargo clean
+
+      - name: Instalar cargo-ndk si no está en caché
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo-ndk" ]; then
+            cargo install cargo-ndk --version 4.1.2 --locked
+          fi
+
+      - name: Configurar Android SDK y NDK 28.2.13676358
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataforma Android 35 y NDK
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Configurar Gradle 9.6.0 con caché habilitada
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+          cache-read-only: false
+
+      - name: Dar permisos a scripts .sh y generar firma Debug
+        run: |
+          chmod +x scripts/ensure-debug-keystore.sh scripts/build-rust.sh android/gradlew
+          bash scripts/ensure-debug-keystore.sh android/app/debug.keystore
+
+      - name: Compilar APK Debug (compila Rust 32/64 bits + firma Debug)
+        run: gradle -p android assembleDebug --no-daemon
+
+      - name: Subir APK Debug descargable
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaPortable-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

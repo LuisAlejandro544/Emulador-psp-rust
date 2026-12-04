@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+rust-core/target/
+android/.gradle/
+android/local.properties
+android/**/build/
+android/app/src/main/jniLibs/
+android/app/debug.keystore
