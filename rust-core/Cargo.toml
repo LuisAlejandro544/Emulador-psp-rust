@@ -15,11 +15,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 base64 = "0.22.1"
 flate2 = "1.1.11"
-glow = "0.18.0"
 goblin = "0.10.7"
 jni = "0.22.4"
-khronos-egl = { version = "6.0.0", features = ["dynamic"] }
-libloading = "0.8.6"
 log = "0.4.35"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -27,6 +24,9 @@ thiserror = "2.0.21"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15.1"
+glow = "0.18.0"
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }
+libloading = "0.8.6"
 ndk = { version = "0.9.0", features = ["nativewindow"] }
 
 [profile.release]

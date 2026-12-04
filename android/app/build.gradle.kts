@@ -62,12 +62,12 @@ android {
 
     sourceSets {
         getByName("main") {
-            jniLibs.srcDirs("src/main/jniLibs")
+            jniLibs.directories.add("src/main/jniLibs")
         }
     }
 }
 
-val ensureDebugKeystore by tasks.registering(Exec::class) {
+val ensureDebugKeystore = tasks.register<Exec>("ensureDebugKeystore") {
     group = "signing"
     description = "Genera android/app/debug.keystore si no existe"
     workingDir = file("../..")
@@ -75,7 +75,7 @@ val ensureDebugKeystore by tasks.registering(Exec::class) {
 }
 
 // Tarea Gradle obligatoria que compila el crate Rust 1.100.1 para 32 y 64 bits usando scripts/build-rust.sh
-val buildRustCore by tasks.registering(Exec::class) {
+val buildRustCore = tasks.register<Exec>("buildRustCore") {
     group = "rust"
     description = "Compila libnova_portable_core.so en Rust para armeabi-v7a y arm64-v8a"
     workingDir = file("../..")

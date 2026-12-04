@@ -100,7 +100,7 @@ pub extern "system" fn Java_com_novaportable_app_nativebridge_RustCoreBridge_nat
     init_android_logging();
     unowned_env
         .with_env(|env| -> jni::errors::Result<JString<'local>> {
-            let name: String = env.get_string(&file_name)?.into();
+            let name: String = file_name.mutf8_chars(env)?.to_str().into_owned();
             let size = file_size_bytes.max(0) as u64;
             let report = unsafe { disc::inspect_raw_fd(fd, &name, size) };
             let json = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());

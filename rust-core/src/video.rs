@@ -369,15 +369,13 @@ void main() {
         ];
         let attribs_legacy = [egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE];
 
-        let (context, mut detected_label) = if let Ok(ctx) = egl.create_context(display, config, None, &attribs_32) {
-            (ctx, "OpenGL ES 3.2".to_string())
+        let context = if let Ok(ctx) = egl.create_context(display, config, None, &attribs_32) {
+            ctx
         } else if let Ok(ctx) = egl.create_context(display, config, None, &attribs_30) {
-            (ctx, "OpenGL ES 3.0".to_string())
+            ctx
         } else {
-            let ctx = egl
-                .create_context(display, config, None, &attribs_legacy)
-                .map_err(|e| format!("eglCreateContext ES 3.0 falló: {e}"))?;
-            (ctx, "OpenGL ES 3.0".to_string())
+            egl.create_context(display, config, None, &attribs_legacy)
+                .map_err(|e| format!("eglCreateContext ES 3.0 falló: {e}"))?
         };
 
         let egl_surface = unsafe {
@@ -413,13 +411,13 @@ void main() {
 
         let gl_version = unsafe { gl.get_parameter_string(glow::VERSION) };
         let gl_renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
-        if gl_version.contains("3.2") {
-            detected_label = "OpenGL ES 3.2".to_string();
+        let detected_label = if gl_version.contains("3.2") {
+            "OpenGL ES 3.2".to_string()
         } else if gl_version.contains("3.1") {
-            detected_label = "OpenGL ES 3.1 (base 3.0)".to_string();
+            "OpenGL ES 3.1 (base 3.0)".to_string()
         } else {
-            detected_label = "OpenGL ES 3.0".to_string();
-        }
+            "OpenGL ES 3.0".to_string()
+        };
 
         if let Ok(mut st) = runtime.video_status.lock() {
             st.active = true;
