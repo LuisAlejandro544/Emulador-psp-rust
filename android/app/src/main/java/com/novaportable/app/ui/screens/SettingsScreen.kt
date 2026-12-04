@@ -103,8 +103,8 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 val scaleSliderState = rememberSliderState(
                     value = state.settings.resolutionScale.toFloat(),
-                    valueRange = 1f..4f,
-                    steps = 2
+                    steps = 2,
+                    trackRange = 1f..4f
                 )
                 LaunchedEffect(state.settings.resolutionScale) {
                     scaleSliderState.value = state.settings.resolutionScale.toFloat()
@@ -128,8 +128,8 @@ fun SettingsScreen(
 
                 val frameSkipSliderState = rememberSliderState(
                     value = state.settings.frameSkip.toFloat(),
-                    valueRange = 0f..3f,
-                    steps = 2
+                    steps = 2,
+                    trackRange = 0f..3f
                 )
                 LaunchedEffect(state.settings.frameSkip) {
                     frameSkipSliderState.value = state.settings.frameSkip.toFloat()
