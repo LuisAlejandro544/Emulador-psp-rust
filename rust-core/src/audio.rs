@@ -725,11 +725,11 @@ impl AtracContext {
                 2048
             };
             self.backend = if self.codec_type == CODEC_ATRAC3 {
-                Atrac3Decoder::new(self.channels, self.block_align)
+                Atrac3Decoder::new(self.channels as u16, self.block_align)
                     .ok()
                     .map(AtracBackend::At3)
             } else {
-                Atrac3PlusDecoder::new(self.channels, self.block_align)
+                Atrac3PlusDecoder::new(self.channels as u16, self.block_align)
                     .ok()
                     .map(AtracBackend::At3Plus)
             };
