@@ -767,10 +767,12 @@ impl HleState {
                         .trim_start_matches("umd0:/")
                         .trim_start_matches('/');
 
-                    if let Some(ref disc_arc) = self.disc_file
-                        && let Ok(mut f) = disc_arc.lock()
-                        && let Ok(bytes) = disc::read_disc_path_from_file(&mut *f, clean_path)
-                    {
+                    let file_bytes_opt = self.disc_file.as_ref().and_then(|d| {
+                        d.lock()
+                            .ok()
+                            .and_then(|mut f| disc::read_disc_path_from_file(&mut *f, clean_path).ok())
+                    });
+                    if let Some(bytes) = file_bytes_opt {
                         let fd = self.alloc_handle() as i32;
                         self.open_files.insert(
                             fd,
@@ -867,10 +869,12 @@ impl HleState {
                         .trim_start_matches("disc0:/")
                         .trim_start_matches("umd0:/")
                         .trim_start_matches('/');
-                    if let Some(ref disc_arc) = self.disc_file
-                        && let Ok(mut f) = disc_arc.lock()
-                        && let Ok(bytes) = disc::read_disc_path_from_file(&mut *f, clean_path)
-                    {
+                    let stat_bytes_opt = self.disc_file.as_ref().and_then(|d| {
+                        d.lock()
+                            .ok()
+                            .and_then(|mut f| disc::read_disc_path_from_file(&mut *f, clean_path).ok())
+                    });
+                    if let Some(bytes) = stat_bytes_opt {
                         if a1 != 0 {
                             cpu.memory.write_u32(a1, 0x2000);
                             cpu.memory.write_u32(a1.wrapping_add(4), 0);
