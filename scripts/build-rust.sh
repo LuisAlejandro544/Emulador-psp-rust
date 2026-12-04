@@ -11,9 +11,9 @@ BUILD_MODE="${1:-debug}"
 mkdir -p "$JNI_OUT_DIR"
 
 echo "Compilando núcleo Rust ($BUILD_MODE) para armeabi-v7a y arm64-v8a..."
+cd "$RUST_DIR"
 if [ "$BUILD_MODE" = "release" ]; then
   cargo ndk \
-    --manifest-path "$RUST_DIR/Cargo.toml" \
     -t armeabi-v7a \
     -t arm64-v8a \
     -p 26 \
@@ -21,7 +21,6 @@ if [ "$BUILD_MODE" = "release" ]; then
     build --release
 else
   cargo ndk \
-    --manifest-path "$RUST_DIR/Cargo.toml" \
     -t armeabi-v7a \
     -t arm64-v8a \
     -p 26 \
