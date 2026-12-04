@@ -8,6 +8,7 @@ pub mod cso;
 pub mod disc;
 pub mod elf_loader;
 pub mod error;
+pub mod ge;
 pub mod hle;
 pub mod memory;
 pub mod pbp;
@@ -18,7 +19,8 @@ pub mod video;
 
 use std::fs::File;
 use std::os::fd::FromRawFd;
-use std::sync::{Arc, OnceLock};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::Ordering;
 
 use jni::EnvUnowned;
@@ -30,11 +32,16 @@ use serde::Serialize;
 use crate::video::SharedEmulatorRuntime;
 
 static RUNTIME: OnceLock<Arc<SharedEmulatorRuntime>> = OnceLock::new();
+static MS0_ROOT: OnceLock<Mutex<PathBuf>> = OnceLock::new();
 
 fn global_runtime() -> Arc<SharedEmulatorRuntime> {
     RUNTIME
         .get_or_init(|| Arc::new(SharedEmulatorRuntime::default()))
         .clone()
+}
+
+fn global_ms0_root() -> &'static Mutex<PathBuf> {
+    MS0_ROOT.get_or_init(|| Mutex::new(std::env::temp_dir().join("novaportable_memstick")))
 }
 
 #[derive(Serialize)]
@@ -146,6 +153,9 @@ pub extern "system" fn Java_com_novaportable_app_nativebridge_RustCoreBridge_nat
                                 && rep.loaded
                             {
                                 hle.set_disc_file(disc_clone);
+                                if let Ok(ms0) = global_ms0_root().lock() {
+                                    hle.set_ms0_root(ms0.clone());
+                                }
                                 if let Ok(mut fb) = runtime.framebuffer_rgba.lock() {
                                     cpu.memory.copy_vram_rgba_480x272(&mut fb);
                                 }
@@ -197,6 +207,50 @@ pub extern "system" fn Java_com_novaportable_app_nativebridge_RustCoreBridge_nat
             env.new_string(json)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Registra claves Kirk / tags `~PSP` desde JSON externo (`kirk_keys.json` de la carpeta de juegos).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_novaportable_app_nativebridge_RustCoreBridge_nativeConfigureKirkKeys<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    json_config: JString<'local>,
+) -> jint {
+    init_android_logging();
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jint> {
+            let raw: String = json_config.mutf8_chars(env)?.to_str().into_owned();
+            match prx_loader::configure_kirk_keys_json(&raw) {
+                Ok(count) => Ok(count as jint),
+                Err(err) => {
+                    log::warn!("No se pudo configurar kirk_keys.json: {err}");
+                    Ok(-1)
+                }
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Configura la ruta raíz persistente del Memory Stick (`ms0:/`) en el almacenamiento privado Android.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_novaportable_app_nativebridge_RustCoreBridge_nativeSetMemstickRoot<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    root_path: JString<'local>,
+) {
+    init_android_logging();
+    let _ = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let path_str: String = root_path.mutf8_chars(env)?.to_str().into_owned();
+        let path = PathBuf::from(path_str);
+        let _ = std::fs::create_dir_all(path.join("PSP").join("SAVEDATA"));
+        if let Ok(mut guard) = global_ms0_root().lock() {
+            *guard = path.clone();
+        }
+        if let Ok(mut hle) = global_runtime().hle.lock() {
+            hle.set_ms0_root(path);
+        }
+        Ok(())
+    });
 }
 
 /// Detiene el hilo CPU del juego activo sin destruir la sesión gráfica OpenGL ES.

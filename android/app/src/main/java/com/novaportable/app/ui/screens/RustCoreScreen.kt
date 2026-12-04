@@ -2,6 +2,7 @@ package com.novaportable.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,14 +56,38 @@ fun RustCoreScreen(
             fontWeight = FontWeight.Bold
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            InfoMetricCard("Motor", state.coreInfo.engineName, Modifier.weight(1f))
-            InfoMetricCard("Versión Rust", "${state.coreInfo.rustVersion} (Ed. ${state.coreInfo.rustEdition})", Modifier.weight(1f))
-            InfoMetricCard("Arquitectura ABI", "${state.coreInfo.targetArch} (${state.coreInfo.pointerBits}-bit)", Modifier.weight(1f))
-            InfoMetricCard("CPU Emulada", state.coreInfo.cpuArchitecture, Modifier.weight(1.3f))
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            if (maxWidth >= 680.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    InfoMetricCard("Motor", state.coreInfo.engineName, Modifier.weight(1f))
+                    InfoMetricCard("Versión Rust", "${state.coreInfo.rustVersion} (Ed. ${state.coreInfo.rustEdition})", Modifier.weight(1f))
+                    InfoMetricCard("Arquitectura ABI", "${state.coreInfo.targetArch} (${state.coreInfo.pointerBits}-bit)", Modifier.weight(1f))
+                    InfoMetricCard("CPU Emulada", state.coreInfo.cpuArchitecture, Modifier.weight(1.3f))
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        InfoMetricCard("Motor", state.coreInfo.engineName, Modifier.weight(1f))
+                        InfoMetricCard("Versión Rust", "${state.coreInfo.rustVersion} (Ed. ${state.coreInfo.rustEdition})", Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        InfoMetricCard("Arquitectura ABI", "${state.coreInfo.targetArch} (${state.coreInfo.pointerBits}-bit)", Modifier.weight(1f))
+                        InfoMetricCard("CPU Emulada", state.coreInfo.cpuArchitecture, Modifier.weight(1f))
+                    }
+                }
+            }
         }
 
         Surface(
@@ -86,35 +111,82 @@ fun RustCoreScreen(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = onRunDiagnostic,
-                        enabled = !state.isRunningRustTask,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ConsoleColors.AccentAmber,
-                            contentColor = ConsoleColors.ChassisDeep
-                        )
-                    ) {
-                        Icon(Icons.Default.Memory, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ejecutar Kernel Fibonacci (MIPS32r2)", fontWeight = FontWeight.Bold)
-                    }
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    if (maxWidth >= 600.dp) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = onRunDiagnostic,
+                                enabled = !state.isRunningRustTask,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ConsoleColors.AccentAmber,
+                                    contentColor = ConsoleColors.ChassisDeep
+                                )
+                            ) {
+                                Icon(Icons.Default.Memory, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Ejecutar Kernel Fibonacci (MIPS32r2)", fontWeight = FontWeight.Bold)
+                            }
 
-                    Button(
-                        onClick = onRunBenchmark,
-                        enabled = !state.isRunningRustTask,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ConsoleColors.AccentCyan,
-                            contentColor = ConsoleColors.ChassisDeep
-                        )
-                    ) {
-                        Icon(Icons.Default.Speed, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Benchmark 250k Ciclos", fontWeight = FontWeight.Bold)
-                    }
+                            Button(
+                                onClick = onRunBenchmark,
+                                enabled = !state.isRunningRustTask,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ConsoleColors.AccentCyan,
+                                    contentColor = ConsoleColors.ChassisDeep
+                                )
+                            ) {
+                                Icon(Icons.Default.Speed, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Benchmark 250k Ciclos", fontWeight = FontWeight.Bold)
+                            }
 
-                    if (state.isRunningRustTask) {
-                        CircularProgressIndicator(color = ConsoleColors.AccentAmber)
+                            if (state.isRunningRustTask) {
+                                CircularProgressIndicator(color = ConsoleColors.AccentAmber)
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onRunDiagnostic,
+                                enabled = !state.isRunningRustTask,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ConsoleColors.AccentAmber,
+                                    contentColor = ConsoleColors.ChassisDeep
+                                )
+                            ) {
+                                Icon(Icons.Default.Memory, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Ejecutar Kernel Fibonacci (MIPS32r2)", fontWeight = FontWeight.Bold)
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = onRunBenchmark,
+                                    enabled = !state.isRunningRustTask,
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ConsoleColors.AccentCyan,
+                                        contentColor = ConsoleColors.ChassisDeep
+                                    )
+                                ) {
+                                    Icon(Icons.Default.Speed, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Benchmark 250k Ciclos", fontWeight = FontWeight.Bold)
+                                }
+
+                                if (state.isRunningRustTask) {
+                                    CircularProgressIndicator(color = ConsoleColors.AccentAmber)
+                                }
+                            }
+                        }
                     }
                 }
 

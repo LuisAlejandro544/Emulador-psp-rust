@@ -68,6 +68,13 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<EmulatorUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val memstickDir = application.filesDir.resolve("memstick")
+                memstickDir.mkdirs()
+                RustCoreBridge.setMemstickRoot(memstickDir.absolutePath)
+            }
+        }
         loadRustCoreInfo()
         val savedUri = repository.getSavedFolderUri()
         if (savedUri != null) {

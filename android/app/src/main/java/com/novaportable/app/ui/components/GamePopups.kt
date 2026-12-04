@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
@@ -60,19 +63,20 @@ fun GameDetailPopup(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.76f)
-                .padding(16.dp),
+                .fillMaxWidth(0.84f)
+                .widthIn(max = 680.dp)
+                .padding(12.dp),
             shape = RoundedCornerShape(18.dp),
             color = ConsoleColors.ChassisPanel,
             border = BorderStroke(1.5.dp, ConsoleColors.ChassisBorder),
             shadowElevation = 16.dp
         ) {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 // Cabecera con banner PIC1.PNG extraído por Rust si está disponible
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp)
+                        .height(128.dp)
                         .background(ConsoleColors.ChassisDeep)
                 ) {
                     if (game.bannerBitmap != null) {
@@ -223,7 +227,11 @@ fun AboutCorePopup(
             color = ConsoleColors.ChassisPanel,
             border = BorderStroke(1.5.dp, ConsoleColors.ChassisBorder)
         ) {
-            Column(modifier = Modifier.padding(22.dp)) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp)
+            ) {
                 Text(
                     text = coreInfo.engineName,
                     fontSize = 20.sp,

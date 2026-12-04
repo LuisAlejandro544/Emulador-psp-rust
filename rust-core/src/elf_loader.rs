@@ -12,10 +12,10 @@ use serde::Serialize;
 use crate::cpu::CpuCore;
 use crate::error::{CoreError, CoreResult};
 use crate::hle::HleState;
-use crate::memory::USER_MEMORY_BASE;
+use crate::memory::{MAIN_RAM_BASE, USER_MEMORY_BASE};
 use crate::prx_loader::{
     ET_SCE_RELEXEC, UnwrappedBinary, apply_mips_relocations, parse_lib_ent_exports,
-    unwrap_psp_binary,
+    resolve_prx_ptr, unwrap_psp_binary,
 };
 
 /// Resumen devuelto a Kotlin al cargar un ejecutable ELF32 / PRX en la memoria del emulador.
@@ -70,8 +70,8 @@ pub fn load_elf32_with_hle(
                 total_bytes_mapped: 0,
                 stubs_resolved: 0,
                 message: format!(
-                    "Módulo ~PSP cifrado '{}' (ELF {} B, SDK 0x{:08X}). Requiere descifrado previo o BOOT.BIN ELF32/PRX.",
-                    info.mod_name, info.elf_size, info.devkit_version
+                    "Módulo ~PSP cifrado '{}' (tag 0x{:08X}, modo 0x{:02X}, ELF {} B, SDK 0x{:08X}). Configura kirk_keys.json o usa BOOT.BIN descifrado.",
+                    info.mod_name, info.tag, info.decrypt_mode, info.elf_size, info.devkit_version
                 ),
             });
         }
@@ -92,13 +92,13 @@ pub fn load_elf32_with_hle(
     }
 
     let is_prx = elf.header.e_type == ET_SCE_RELEXEC || elf.header.e_type == 1;
-    let base_bias: u32 = if is_prx || elf.entry < 0x0800_0000 {
+    let base_bias: u32 = if is_prx || (elf.entry as u32) < MAIN_RAM_BASE {
         USER_MEMORY_BASE
     } else {
         0
     };
 
-    let entry_pc = (elf.entry as u32).wrapping_add(base_bias);
+    let entry_pc = resolve_prx_ptr(elf.entry as u32, base_bias);
     cpu.memory.reset();
     cpu.reset(entry_pc);
 
@@ -162,7 +162,7 @@ pub fn load_prx_module(
         return Err(CoreError::ElfLoad("Módulo PRX no es ELF32 MIPS little-endian".into()));
     }
 
-    let base_bias = if elf.header.e_type == ET_SCE_RELEXEC || elf.entry < 0x0800_0000 {
+    let base_bias = if elf.header.e_type == ET_SCE_RELEXEC || (elf.entry as u32) < MAIN_RAM_BASE {
         load_addr
     } else {
         0
@@ -183,7 +183,7 @@ pub fn load_prx_module(
 
     Ok(LoadedPrxInfo {
         name,
-        entry_pc: (elf.entry as u32).wrapping_add(base_bias),
+        entry_pc: resolve_prx_ptr(elf.entry as u32, base_bias),
         gp,
         end_addr: highest_end,
         stubs_resolved,
@@ -205,7 +205,7 @@ fn map_program_segments(
         if ph.p_type != PT_LOAD {
             continue;
         }
-        let vaddr = (ph.p_vaddr as u32).wrapping_add(base_bias);
+        let vaddr = resolve_prx_ptr(ph.p_vaddr as u32, base_bias);
         let file_off = ph.p_offset as usize;
         let file_sz = ph.p_filesz as usize;
         let mem_sz = ph.p_memsz as usize;
@@ -240,10 +240,10 @@ fn extract_module_gp(elf: &Elf<'_>, base_bias: u32, cpu: &CpuCore) -> Option<u32
             && sec_name == ".rodata.sceModuleInfo"
             && sh.sh_size >= 0x28
         {
-            let info_addr = (sh.sh_addr as u32).wrapping_add(base_bias);
+            let info_addr = resolve_prx_ptr(sh.sh_addr as u32, base_bias);
             let gp = cpu.memory.read_u32(info_addr.wrapping_add(0x24));
             if gp != 0 {
-                return Some(gp.wrapping_add(base_bias));
+                return Some(resolve_prx_ptr(gp, base_bias));
             }
         }
     }
@@ -264,7 +264,7 @@ fn patch_elf_stubs(
         if sec_name != ".lib.stub" {
             continue;
         }
-        let sec_addr = (sh.sh_addr as u32).wrapping_add(base_bias);
+        let sec_addr = resolve_prx_ptr(sh.sh_addr as u32, base_bias);
         let sec_size = sh.sh_size as u32;
         let mut cursor = 0u32;
 
@@ -278,9 +278,10 @@ fn patch_elf_stubs(
 
             let entry_bytes = (len_words.max(5) as u32) * 4;
             if name_ptr != 0 && nid_table != 0 && stub_table != 0 && stub_count > 0 {
-                let lib_name = cpu.memory.read_cstr(name_ptr.wrapping_add(base_bias), 64);
-                let nid_base = nid_table.wrapping_add(base_bias);
-                let stub_base = stub_table.wrapping_add(base_bias);
+                let resolved_name = resolve_prx_ptr(name_ptr, base_bias);
+                let lib_name = cpu.memory.read_cstr(resolved_name, 64);
+                let nid_base = resolve_prx_ptr(nid_table, base_bias);
+                let stub_base = resolve_prx_ptr(stub_table, base_bias);
 
                 for idx in 0..stub_count {
                     let nid = cpu.memory.read_u32(nid_base.wrapping_add(idx * 4));
@@ -382,5 +383,88 @@ mod tests {
         assert!(!report.loaded);
         assert!(report.encrypted);
         assert!(report.message.contains("defjamny"));
+    }
+
+    #[test]
+    fn prx_relocated_stub_tables_are_not_double_biased() {
+        // Construye un PRX ET_SCE_RELEXEC mínimo con .lib.stub relocalizado por SHT_PRXRELOC (R_MIPS_32)
+        // Layout en segmento PT_LOAD (vaddr 0x0):
+        //   0x00..0x08: stub code (2 palabras)
+        //   0x08..0x18: nombre "sceUmdUser\0"
+        //   0x18..0x1C: nid_table [0x46EBB729]
+        //   0x20..0x34: .lib.stub entry (20 bytes)
+        let mut seg = vec![0u8; 0x40];
+        seg[0x08..0x13].copy_from_slice(b"sceUmdUser\0");
+        seg[0x18..0x1C].copy_from_slice(&0x46EB_B729u32.to_le_bytes());
+        // .lib.stub en 0x20: name_ptr=0x08, len=5, count=1, nid=0x18, stub=0x00
+        seg[0x20..0x24].copy_from_slice(&0x08u32.to_le_bytes());
+        seg[0x28] = 5;
+        seg[0x2A..0x2C].copy_from_slice(&1u16.to_le_bytes());
+        seg[0x2C..0x30].copy_from_slice(&0x18u32.to_le_bytes());
+        seg[0x30..0x34].copy_from_slice(&0x00u32.to_le_bytes());
+
+        // Relocalizaciones SHT_PRXRELOC para name_ptr (0x20), nid_table (0x2C) y stub_table (0x30)
+        let mut relocs = Vec::new();
+        for r_off in [0x20u32, 0x2Cu32, 0x30u32] {
+            relocs.extend_from_slice(&r_off.to_le_bytes());
+            relocs.extend_from_slice(&2u32.to_le_bytes()); // R_MIPS_32, ofs_idx=0, addr_idx=0
+        }
+
+        let shstrtab = b"\0.lib.stub\0.rel.lib.stub\0.shstrtab\0";
+        let ehdr_size = 52u32;
+        let phdr_size = 32u32;
+        let seg_off = ehdr_size + phdr_size;
+        let rel_off = seg_off + seg.len() as u32;
+        let str_off = rel_off + relocs.len() as u32;
+        let shdr_off = str_off + shstrtab.len() as u32;
+
+        let mut prx = vec![0u8; (shdr_off + 4 * 40) as usize];
+        prx[0..4].copy_from_slice(b"\x7FELF");
+        prx[4] = 1;
+        prx[5] = 1;
+        prx[6] = 1;
+        prx[16..18].copy_from_slice(&ET_SCE_RELEXEC.to_le_bytes());
+        prx[18..20].copy_from_slice(&8u16.to_le_bytes());
+        prx[20..24].copy_from_slice(&1u32.to_le_bytes());
+        prx[24..28].copy_from_slice(&0u32.to_le_bytes());
+        prx[28..32].copy_from_slice(&ehdr_size.to_le_bytes());
+        prx[32..36].copy_from_slice(&shdr_off.to_le_bytes());
+        prx[40..42].copy_from_slice(&(ehdr_size as u16).to_le_bytes());
+        prx[42..44].copy_from_slice(&(phdr_size as u16).to_le_bytes());
+        prx[44..46].copy_from_slice(&1u16.to_le_bytes());
+        prx[46..48].copy_from_slice(&40u16.to_le_bytes());
+        prx[48..50].copy_from_slice(&4u16.to_le_bytes());
+        prx[50..52].copy_from_slice(&3u16.to_le_bytes());
+
+        let ph = &mut prx[52..84];
+        ph[0..4].copy_from_slice(&1u32.to_le_bytes());
+        ph[4..8].copy_from_slice(&seg_off.to_le_bytes());
+        ph[16..20].copy_from_slice(&(seg.len() as u32).to_le_bytes());
+        ph[20..24].copy_from_slice(&(seg.len() as u32).to_le_bytes());
+        ph[24..28].copy_from_slice(&7u32.to_le_bytes());
+        ph[28..32].copy_from_slice(&4u32.to_le_bytes());
+
+        prx[seg_off as usize..rel_off as usize].copy_from_slice(&seg);
+        prx[rel_off as usize..str_off as usize].copy_from_slice(&relocs);
+        prx[str_off as usize..shdr_off as usize].copy_from_slice(shstrtab);
+
+        let write_sh = |buf: &mut [u8], idx: usize, name: u32, ty: u32, addr: u32, off: u32, sz: u32| {
+            let s = shdr_off as usize + idx * 40;
+            buf[s..s + 4].copy_from_slice(&name.to_le_bytes());
+            buf[s + 4..s + 8].copy_from_slice(&ty.to_le_bytes());
+            buf[s + 12..s + 16].copy_from_slice(&addr.to_le_bytes());
+            buf[s + 16..s + 20].copy_from_slice(&off.to_le_bytes());
+            buf[s + 20..s + 24].copy_from_slice(&sz.to_le_bytes());
+        };
+        write_sh(&mut prx, 1, 1, 1, 0x20, seg_off + 0x20, 20);
+        write_sh(&mut prx, 2, 11, crate::prx_loader::SHT_PRXRELOC, 0, rel_off, relocs.len() as u32);
+        write_sh(&mut prx, 3, 25, 3, 0, str_off, shstrtab.len() as u32);
+
+        let mut cpu = CpuCore::new();
+        let mut hle = HleState::new();
+        let rep = load_elf32_with_hle(&prx, &mut cpu, &mut hle).expect("load prx");
+        assert!(rep.loaded);
+        assert_eq!(rep.stubs_resolved, 1);
+        assert_eq!(cpu.memory.read_u32(USER_MEMORY_BASE), 0x03E0_0008);
     }
 }

@@ -119,41 +119,51 @@ pub fn start_cpu_execution(runtime: Arc<SharedEmulatorRuntime>) {
                 let mut halted = false;
 
                 if let (Ok(mut cpu), Ok(mut hle)) = (rt_clone.cpu.lock(), rt_clone.hle.lock()) {
+                    hle.on_frame_tick(&mut cpu);
                     let mask = rt_clone.input_mask.load(Ordering::Relaxed);
                     let ax = rt_clone.analog_x.load(Ordering::Relaxed);
                     let ay = rt_clone.analog_y.load(Ordering::Relaxed);
                     let budget = cpu.frame_cycle_budget();
                     let mut executed = 0u64;
 
-                    while executed < budget {
-                        let chunk = (budget - executed).min(50_000);
-                        let mut yielded = false;
-                        for _ in 0..chunk {
-                            executed += 1;
-                            match cpu.step_with_syscall() {
-                                CpuStepOutcome::Continue => {}
-                                CpuStepOutcome::Halted => {
-                                    halted = true;
+                    if hle.is_active_thread_waiting() {
+                        cpu.advance_idle_cycles(budget);
+                    } else {
+                        while executed < budget {
+                            let chunk = (budget - executed).min(50_000);
+                            let mut yielded = false;
+                            for _ in 0..chunk {
+                                if hle.is_active_thread_waiting() {
+                                    cpu.advance_idle_cycles(budget.saturating_sub(executed));
+                                    yielded = true;
                                     break;
                                 }
-                                CpuStepOutcome::Syscall(code) => {
-                                    match hle.dispatch_syscall(code, &mut cpu, mask, ax, ay) {
-                                        SyscallAction::Continue => {}
-                                        SyscallAction::YieldFrame => {
-                                            cpu.advance_idle_cycles(budget.saturating_sub(executed));
-                                            yielded = true;
-                                            break;
-                                        }
-                                        SyscallAction::Halt => {
-                                            halted = true;
-                                            break;
+                                executed += 1;
+                                match cpu.step_with_syscall() {
+                                    CpuStepOutcome::Continue => {}
+                                    CpuStepOutcome::Halted => {
+                                        halted = true;
+                                        break;
+                                    }
+                                    CpuStepOutcome::Syscall(code) => {
+                                        match hle.dispatch_syscall(code, &mut cpu, mask, ax, ay) {
+                                            SyscallAction::Continue => {}
+                                            SyscallAction::YieldFrame => {
+                                                cpu.advance_idle_cycles(budget.saturating_sub(executed));
+                                                yielded = true;
+                                                break;
+                                            }
+                                            SyscallAction::Halt => {
+                                                halted = true;
+                                                break;
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                        if halted || yielded || frame_start.elapsed() >= Duration::from_millis(14) {
-                            break;
+                            if halted || yielded || frame_start.elapsed() >= Duration::from_millis(14) {
+                                break;
+                            }
                         }
                     }
 

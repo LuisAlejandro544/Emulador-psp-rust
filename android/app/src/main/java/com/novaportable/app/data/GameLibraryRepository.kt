@@ -48,6 +48,18 @@ class GameLibraryRepository(private val context: Context) {
             val rootDir = DocumentFile.fromTreeUri(context, treeUri)
                 ?: error("No se pudo acceder a la carpeta seleccionada.")
 
+            // Carga opcional de claves Kirk externas (`kirk_keys.json`) desde la carpeta SAF
+            rootDir.findFile("kirk_keys.json")
+                ?.takeIf { it.isFile && it.length() in 1..524_288 }
+                ?.let { keyDoc ->
+                    runCatching {
+                        context.contentResolver.openInputStream(keyDoc.uri)?.use { stream ->
+                            val text = stream.bufferedReader(Charsets.UTF_8).readText()
+                            RustCoreBridge.configureKirkKeys(text)
+                        }
+                    }
+                }
+
             val candidateFiles = mutableListOf<DocumentFile>()
             collectGameFiles(rootDir, depth = 0, out = candidateFiles)
 

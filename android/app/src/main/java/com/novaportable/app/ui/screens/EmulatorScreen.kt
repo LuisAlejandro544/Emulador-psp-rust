@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -146,6 +147,9 @@ fun EmulatorScreen(
                 )
 
                 Surface(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 8.dp),
                     shape = RoundedCornerShape(10.dp),
                     color = ConsoleColors.ChassisCard,
                     border = BorderStroke(1.dp, ConsoleColors.ChassisBorder)
@@ -153,19 +157,24 @@ fun EmulatorScreen(
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             text = state.runningGame?.title ?: "Monitor OpenGL ES",
                             color = ConsoleColors.TextPrimary,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (state.settings.showTelemetryOverlay) {
                             Text(
                                 text = "${state.videoStatus.detectedApi} • ${state.settings.resolutionScale}x • Input: $lastPressedButton",
                                 color = ConsoleColors.AccentCyan,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         OutlinedButton(
@@ -179,7 +188,7 @@ fun EmulatorScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Menú", color = ConsoleColors.AccentAmber, fontSize = 12.sp)
+                            Text("Menú", color = ConsoleColors.AccentAmber, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }

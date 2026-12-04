@@ -39,6 +39,16 @@ object RustCoreBridge {
     external fun nativeGetVideoStatus(): String
     external fun nativeRunCpuDiagnostic(): String
     external fun nativeStepCpuBenchmark(iterations: Int): String
+    external fun nativeConfigureKirkKeys(jsonConfig: String): Int
+    external fun nativeSetMemstickRoot(rootPath: String)
+
+    fun configureKirkKeys(jsonConfig: String): Int {
+        return nativeConfigureKirkKeys(jsonConfig)
+    }
+
+    fun setMemstickRoot(rootPath: String) {
+        nativeSetMemstickRoot(rootPath)
+    }
 
     fun setInputState(mask: Int, analogX: Int, analogY: Int) {
         nativeSetInputState(mask, analogX, analogY)

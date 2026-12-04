@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,10 +17,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
@@ -42,6 +46,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,78 +80,199 @@ fun LibraryScreen(
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        // Barra superior de biblioteca
+        // Barra superior de biblioteca responsiva para pantallas móviles y tablets en horizontal
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             color = ConsoleColors.ChassisPanel,
             border = BorderStroke(1.dp, ConsoleColors.ChassisBorder)
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Biblioteca de Juegos",
-                        color = ConsoleColors.TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (state.selectedFolderUri == null) {
-                            "Ninguna carpeta seleccionada todavía"
-                        } else {
-                            "${state.games.size} juegos detectados (ISO / CSO / PBP)"
-                        },
-                        color = ConsoleColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
+                val isWideBar = maxWidth >= 740.dp
+                val subtitleText = if (state.selectedFolderUri == null) {
+                    "Ninguna carpeta seleccionada todavía"
+                } else {
+                    "${state.games.size} juegos detectados (ISO / CSO / PBP)"
                 }
 
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("Buscar título o ID...", fontSize = 13.sp) },
-                    leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    singleLine = true,
-                    modifier = Modifier.width(220.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ConsoleColors.AccentCyan,
-                        unfocusedBorderColor = ConsoleColors.ChassisBorder,
-                        focusedTextColor = ConsoleColors.TextPrimary,
-                        unfocusedTextColor = ConsoleColors.TextPrimary
-                    )
-                )
-
-                if (state.selectedFolderUri != null) {
-                    OutlinedButton(
-                        onClick = onRescan,
-                        enabled = !state.scanProgress.isScanning,
-                        border = BorderStroke(1.dp, ConsoleColors.ChassisBorder)
+                if (isWideBar) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = ConsoleColors.AccentCyan)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Reescanear", color = ConsoleColors.TextPrimary)
-                    }
-                }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Biblioteca de Juegos",
+                                color = ConsoleColors.TextPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = subtitleText,
+                                color = ConsoleColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                Button(
-                    onClick = onPickFolder,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ConsoleColors.AccentAmber,
-                        contentColor = ConsoleColors.ChassisDeep
-                    )
-                ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Seleccionar Carpeta", fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = onSearchChange,
+                            placeholder = {
+                                Text(
+                                    "Buscar título o ID...",
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            singleLine = true,
+                            modifier = Modifier.widthIn(min = 170.dp, max = 230.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = ConsoleColors.AccentCyan,
+                                unfocusedBorderColor = ConsoleColors.ChassisBorder,
+                                focusedTextColor = ConsoleColors.TextPrimary,
+                                unfocusedTextColor = ConsoleColors.TextPrimary
+                            )
+                        )
+
+                        if (state.selectedFolderUri != null) {
+                            OutlinedButton(
+                                onClick = onRescan,
+                                enabled = !state.scanProgress.isScanning,
+                                border = BorderStroke(1.dp, ConsoleColors.ChassisBorder)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, tint = ConsoleColors.AccentCyan)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reescanear", color = ConsoleColors.TextPrimary, maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        Button(
+                            onClick = onPickFolder,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ConsoleColors.AccentAmber,
+                                contentColor = ConsoleColors.ChassisDeep
+                            )
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Seleccionar Carpeta", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Biblioteca de Juegos",
+                                    color = ConsoleColors.TextPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = subtitleText,
+                                    color = ConsoleColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (state.selectedFolderUri != null) {
+                                OutlinedButton(
+                                    onClick = onRescan,
+                                    enabled = !state.scanProgress.isScanning,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    border = BorderStroke(1.dp, ConsoleColors.ChassisBorder)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        tint = ConsoleColors.AccentCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        "Reescanear",
+                                        color = ConsoleColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = onPickFolder,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ConsoleColors.AccentAmber,
+                                    contentColor = ConsoleColors.ChassisDeep
+                                )
+                            ) {
+                                Icon(
+                                    Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    "Seleccionar Carpeta",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = onSearchChange,
+                            placeholder = {
+                                Text(
+                                    "Buscar título o ID...",
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = ConsoleColors.AccentCyan,
+                                unfocusedBorderColor = ConsoleColors.ChassisBorder,
+                                focusedTextColor = ConsoleColors.TextPrimary,
+                                unfocusedTextColor = ConsoleColors.TextPrimary
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -202,7 +328,9 @@ fun LibraryScreen(
         // Estado vacío o cuadrícula de juegos horizontal
         if (filteredGames.isEmpty() && !state.scanProgress.isScanning) {
             Surface(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 color = ConsoleColors.ChassisPanel,
                 border = BorderStroke(1.dp, ConsoleColors.ChassisBorder)
@@ -210,7 +338,8 @@ fun LibraryScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -218,9 +347,9 @@ fun LibraryScreen(
                         imageVector = Icons.Default.FolderOpen,
                         contentDescription = null,
                         tint = ConsoleColors.AccentAmber,
-                        modifier = Modifier.size(54.dp)
+                        modifier = Modifier.size(46.dp)
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = if (state.selectedFolderUri == null) {
                             "Selecciona la carpeta donde guardas tus juegos"
@@ -228,16 +357,18 @@ fun LibraryScreen(
                             "No se encontraron archivos .ISO, .CSO o .PBP en esta carpeta"
                         },
                         color = ConsoleColors.TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "El analizador nativo en Rust 1.100.1 extraerá automáticamente títulos, IDs y carátulas ICON0.PNG.",
                         color = ConsoleColors.TextSecondary,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     Button(
                         onClick = onPickFolder,
                         colors = ButtonDefaults.buttonColors(
@@ -251,11 +382,13 @@ fun LibraryScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 230.dp),
+                columns = GridCells.Adaptive(minSize = 210.dp),
                 contentPadding = PaddingValues(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
                 items(filteredGames, key = { it.uriString }) { game ->
                     GameCoverCard(game = game, onClick = { onSelectGame(game) })

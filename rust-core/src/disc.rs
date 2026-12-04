@@ -1,10 +1,13 @@
 //! Analizador de imágenes de disco ISO-9660 y coordinador de formatos (`.iso`, `.cso`, `.pbp`).
-//! Recorre el Descriptor Primario de Volumen (sector 16) y los registros de directorio ISO-9660
-//! para localizar los metadatos (`PARAM.SFO`) y las carátulas (`ICON0.PNG`, `PIC1.PNG`).
+//! - Extrae metadatos (`PARAM.SFO`), carátulas (`ICON0.PNG`, `PIC1.PNG`) y ejecutables de arranque.
+//! - Expone `DiscImage<R>` para lectura real de archivos en streaming por LBA + offset sin cargar
+//!   archivos completos de cientos de MB en RAM ni limitar el tamaño de archivos en `disc0:/`.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::FromRawFd;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Serialize;
 
@@ -15,7 +18,7 @@ use crate::sfo::parse_sfo;
 
 const SECTOR_SIZE: u64 = 2048;
 const MAX_MEDIA_BYTES: usize = 4 * 1024 * 1024;
-const MAX_EXEC_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXEC_BYTES: usize = 64 * 1024 * 1024;
 
 /// Resultado serializable a JSON enviado a Kotlin por JNI para poblar la biblioteca de juegos.
 #[derive(Debug, Clone, Serialize)]
@@ -35,12 +38,181 @@ pub struct DiscInspectionResult {
     pub error_message: Option<String>,
 }
 
+/// Entrada de directorio o archivo dentro del sistema ISO-9660.
 #[derive(Debug, Clone)]
-struct IsoEntry {
-    name: String,
-    lba: u32,
-    size: u32,
-    is_dir: bool,
+pub struct IsoEntry {
+    pub name: String,
+    pub lba: u32,
+    pub size: u32,
+    pub is_dir: bool,
+}
+
+enum DiscBackend<R: Read + Seek> {
+    Plain(R),
+    Cso(CsoReader<R>),
+}
+
+impl<R: Read + Seek> Read for DiscBackend<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(r) => r.read(buf),
+            Self::Cso(c) => c.read(buf),
+        }
+    }
+}
+
+impl<R: Read + Seek> Seek for DiscBackend<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        match self {
+            Self::Plain(r) => r.seek(pos),
+            Self::Cso(c) => c.seek(pos),
+        }
+    }
+}
+
+/// Lector persistente de disco ISO/CSO en streaming con caché de directorios.
+/// Evita reabrir la tabla de bloques CSO y evita cargar archivos enteros en memoria en `sceIoOpen`.
+pub struct DiscImage<R: Read + Seek> {
+    backend: DiscBackend<R>,
+    root_lba: u32,
+    root_size: u32,
+    dir_cache: HashMap<u32, Vec<IsoEntry>>,
+}
+
+impl<R: Read + Seek> DiscImage<R> {
+    /// Abre una imagen ISO-9660 o CISO (`.cso`) leyendo el Descriptor Primario (sector 16) una sola vez.
+    pub fn open(mut reader: R) -> CoreResult<Self> {
+        reader.seek(SeekFrom::Start(0))?;
+        let mut magic = [0u8; 4];
+        reader.read_exact(&mut magic)?;
+
+        let mut backend = if &magic == b"CISO" {
+            DiscBackend::Cso(CsoReader::open(reader)?)
+        } else {
+            DiscBackend::Plain(reader)
+        };
+
+        backend.seek(SeekFrom::Start(16 * SECTOR_SIZE))?;
+        let mut pvd = [0u8; 2048];
+        backend.read_exact(&mut pvd)?;
+        if pvd[0] != 0x01 || &pvd[1..6] != b"CD001" {
+            return Err(CoreError::InvalidFormat(
+                "Descriptor Primario ISO-9660 (CD001) no encontrado".into(),
+            ));
+        }
+
+        let root_lba = u32::from_le_bytes([pvd[158], pvd[159], pvd[160], pvd[161]]);
+        let root_size = u32::from_le_bytes([pvd[166], pvd[167], pvd[168], pvd[169]]);
+
+        Ok(Self {
+            backend,
+            root_lba,
+            root_size,
+            dir_cache: HashMap::new(),
+        })
+    }
+
+    fn get_dir_entries(&mut self, dir_lba: u32, dir_size: u32) -> CoreResult<Vec<IsoEntry>> {
+        if let Some(cached) = self.dir_cache.get(&dir_lba) {
+            return Ok(cached.clone());
+        }
+        let entries = read_directory_entries(&mut self.backend, dir_lba, dir_size)?;
+        self.dir_cache.insert(dir_lba, entries.clone());
+        Ok(entries)
+    }
+
+    /// Localiza un archivo o directorio relativo en `disc0:/` sin leer su contenido.
+    pub fn locate_entry(&mut self, rel_path: &str) -> CoreResult<IsoEntry> {
+        let parts: Vec<&str> = rel_path
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        if parts.is_empty() {
+            return Ok(IsoEntry {
+                name: String::new(),
+                lba: self.root_lba,
+                size: self.root_size,
+                is_dir: true,
+            });
+        }
+
+        let mut cur_lba = self.root_lba;
+        let mut cur_size = self.root_size;
+
+        for (idx, part) in parts.iter().enumerate() {
+            let entries = self.get_dir_entries(cur_lba, cur_size)?;
+            let is_last = idx + 1 == parts.len();
+            let found = entries
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(part) && (is_last || e.is_dir))
+                .cloned()
+                .ok_or_else(|| {
+                    CoreError::InvalidFormat(format!("Entrada no encontrada en disco: {part}"))
+                })?;
+            if is_last {
+                return Ok(found);
+            }
+            cur_lba = found.lba;
+            cur_size = found.size;
+        }
+
+        Err(CoreError::InvalidFormat("Ruta no resuelta en disco".into()))
+    }
+
+    /// Lista las entradas dentro de un directorio del disco (para `sceIoDopen` / `sceIoDread`).
+    pub fn list_dir(&mut self, rel_path: &str) -> CoreResult<Vec<IsoEntry>> {
+        let entry = self.locate_entry(rel_path)?;
+        if !entry.is_dir {
+            return Err(CoreError::InvalidFormat(format!(
+                "La ruta no es un directorio: {rel_path}"
+            )));
+        }
+        self.get_dir_entries(entry.lba, entry.size)
+    }
+
+    /// Lee un fragmento de bytes en streaming desde `lba` + `offset` sin cargar el archivo completo.
+    pub fn read_range_at(
+        &mut self,
+        lba: u32,
+        file_size: u64,
+        offset: u64,
+        dst: &mut [u8],
+    ) -> CoreResult<usize> {
+        if offset >= file_size || dst.is_empty() {
+            return Ok(0);
+        }
+        let remaining = (file_size - offset) as usize;
+        let to_read = dst.len().min(remaining);
+        let disk_pos = (lba as u64)
+            .saturating_mul(SECTOR_SIZE)
+            .saturating_add(offset);
+
+        self.backend.seek(SeekFrom::Start(disk_pos))?;
+        let mut read_total = 0usize;
+        while read_total < to_read {
+            let n = self.backend.read(&mut dst[read_total..to_read])?;
+            if n == 0 {
+                break;
+            }
+            read_total += n;
+        }
+        Ok(read_total)
+    }
+
+    /// Lee un archivo completo (acotado a `MAX_EXEC_BYTES`, usado al cargar módulos `.prx` en RAM).
+    pub fn read_entry_all(&mut self, entry: &IsoEntry) -> CoreResult<Vec<u8>> {
+        let len = entry.size as usize;
+        if len > MAX_EXEC_BYTES {
+            return Err(CoreError::LimitExceeded(format!(
+                "Módulo {} supera {} bytes",
+                entry.name, MAX_EXEC_BYTES
+            )));
+        }
+        let mut out = vec![0u8; len];
+        let n = self.read_range_at(entry.lba, entry.size as u64, 0, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
 }
 
 fn read_directory_entries<R: Read + Seek>(
@@ -59,7 +231,6 @@ fn read_directory_entries<R: Read + Seek>(
     while offset < buf.len() {
         let rec_len = buf[offset] as usize;
         if rec_len == 0 {
-            // Saltar relleno hasta el siguiente sector de 2048 bytes
             let next_sector = ((offset / SECTOR_SIZE as usize) + 1) * SECTOR_SIZE as usize;
             if next_sector <= offset || next_sector >= buf.len() {
                 break;
@@ -72,14 +243,13 @@ fn read_directory_entries<R: Read + Seek>(
         }
 
         let rec = &buf[offset..offset + rec_len];
-        let lba = u32::from_le_bytes(rec[2..6].try_into().unwrap());
-        let size = u32::from_le_bytes(rec[10..14].try_into().unwrap());
+        let lba = u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]]);
+        let size = u32::from_le_bytes([rec[10], rec[11], rec[12], rec[13]]);
         let flags = rec[25];
         let name_len = rec[32] as usize;
 
         if 33 + name_len <= rec.len() {
             let raw_name = &rec[33..33 + name_len];
-            // Ignorar entradas especiales "." (0x00) y ".." (0x01)
             if raw_name != [0] && raw_name != [1] {
                 let mut name = String::from_utf8_lossy(raw_name).to_string();
                 if let Some((base, _ver)) = name.split_once(';') {
@@ -137,9 +307,8 @@ pub fn inspect_iso_reader<R: Read + Seek>(
     let volume_id = String::from_utf8_lossy(&pvd[40..72])
         .trim_matches(|c: char| c == '\0' || c.is_whitespace())
         .to_string();
-    // Registro raíz dentro del PVD en el byte 156
-    let root_lba = u32::from_le_bytes(pvd[158..162].try_into().unwrap());
-    let root_size = u32::from_le_bytes(pvd[166..170].try_into().unwrap());
+    let root_lba = u32::from_le_bytes([pvd[158], pvd[159], pvd[160], pvd[161]]);
+    let root_size = u32::from_le_bytes([pvd[166], pvd[167], pvd[168], pvd[169]]);
 
     let root_entries = read_directory_entries(reader, root_lba, root_size)?;
     let game_dir = root_entries
@@ -304,7 +473,6 @@ pub unsafe fn inspect_raw_fd(
         };
     }
 
-    // `File::from_raw_fd` cerrará automáticamente este descriptor duplicado al salir del alcance.
     let file = unsafe { File::from_raw_fd(fd) };
     match inspect_any_reader(file, file_name, file_size_bytes) {
         Ok(res) => res,
@@ -339,6 +507,10 @@ fn read_iso_exec_bytes<R: Read + Seek>(reader: &mut R, entry: &IsoEntry) -> Core
     Ok(out)
 }
 
+fn is_valid_boot_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 52 && (bytes.starts_with(b"\x7FELF") || bytes.starts_with(b"~PSP"))
+}
+
 fn extract_boot_from_iso<R: Read + Seek>(reader: &mut R) -> CoreResult<Vec<u8>> {
     reader.seek(SeekFrom::Start(16 * SECTOR_SIZE))?;
     let mut pvd = [0u8; 2048];
@@ -347,8 +519,8 @@ fn extract_boot_from_iso<R: Read + Seek>(reader: &mut R) -> CoreResult<Vec<u8>> 
         return Err(CoreError::InvalidFormat("Cabecera ISO-9660 no válida".into()));
     }
 
-    let root_lba = u32::from_le_bytes(pvd[158..162].try_into().unwrap());
-    let root_size = u32::from_le_bytes(pvd[166..170].try_into().unwrap());
+    let root_lba = u32::from_le_bytes([pvd[158], pvd[159], pvd[160], pvd[161]]);
+    let root_size = u32::from_le_bytes([pvd[166], pvd[167], pvd[168], pvd[169]]);
     let root_entries = read_directory_entries(reader, root_lba, root_size)?;
 
     let game_dir = root_entries
@@ -384,13 +556,14 @@ fn extract_boot_from_iso<R: Read + Seek>(reader: &mut R) -> CoreResult<Vec<u8>> 
         return Ok(eb.clone());
     }
 
+    // Si BOOT.BIN es un archivo dummy vacío o relleno de ceros, preferir EBOOT.BIN (~PSP)
     if let Some(b) = boot_bytes
-        && !b.is_empty()
+        && is_valid_boot_header(&b)
     {
         return Ok(b);
     }
     if let Some(eb) = eboot_bytes
-        && !eb.is_empty()
+        && is_valid_boot_header(&eb)
     {
         return Ok(eb);
     }
@@ -400,54 +573,11 @@ fn extract_boot_from_iso<R: Read + Seek>(reader: &mut R) -> CoreResult<Vec<u8>> 
     ))
 }
 
-fn read_path_from_iso<R: Read + Seek>(reader: &mut R, rel_path: &str) -> CoreResult<Vec<u8>> {
-    reader.seek(SeekFrom::Start(16 * SECTOR_SIZE))?;
-    let mut pvd = [0u8; 2048];
-    reader.read_exact(&mut pvd)?;
-    if pvd[0] != 0x01 || &pvd[1..6] != b"CD001" {
-        return Err(CoreError::InvalidFormat("Cabecera ISO-9660 no válida".into()));
-    }
-
-    let mut cur_lba = u32::from_le_bytes(pvd[158..162].try_into().unwrap());
-    let mut cur_size = u32::from_le_bytes(pvd[166..170].try_into().unwrap());
-
-    let parts: Vec<&str> = rel_path
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return Err(CoreError::InvalidFormat("Ruta disc0:/ vacía".into()));
-    }
-
-    for (idx, part) in parts.iter().enumerate() {
-        let entries = read_directory_entries(reader, cur_lba, cur_size)?;
-        let is_last = idx + 1 == parts.len();
-        let found = entries
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(part) && e.is_dir == !is_last)
-            .ok_or_else(|| CoreError::InvalidFormat(format!("Archivo no encontrado en disco: {part}")))?;
-        if is_last {
-            return read_iso_exec_bytes(reader, found);
-        }
-        cur_lba = found.lba;
-        cur_size = found.size;
-    }
-
-    Err(CoreError::InvalidFormat("Ruta no resuelta en disco".into()))
-}
-
-/// Lee un archivo interno (`PSP_GAME/...`) desde un `File` ISO o CSO para `sceIoOpen`.
+/// Lee un archivo completo desde un `File` ISO o CSO (usado para módulos pequeños como `.prx`).
 pub fn read_disc_path_from_file(file: &mut File, rel_path: &str) -> CoreResult<Vec<u8>> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut magic = [0u8; 4];
-    file.read_exact(&mut magic)?;
-
-    if &magic == b"CISO" {
-        let mut cso = CsoReader::open(file)?;
-        return read_path_from_iso(&mut cso, rel_path);
-    }
-
-    read_path_from_iso(file, rel_path)
+    let mut disc = DiscImage::open(file)?;
+    let entry = disc.locate_entry(rel_path)?;
+    disc.read_entry_all(&entry)
 }
 
 /// Extrae los bytes del ejecutable principal desde un archivo `.pbp`, `.cso` o `.iso`.
@@ -505,23 +635,19 @@ mod tests {
 
     #[test]
     fn inspects_synthetic_iso9660_with_icon() {
-        // Construir imagen ISO mínima de 24 sectores (48 KB)
         let mut iso = vec![0u8; 24 * 2048];
         let pvd = &mut iso[16 * 2048..17 * 2048];
         pvd[0] = 0x01;
         pvd[1..6].copy_from_slice(b"CD001");
         pvd[40..49].copy_from_slice(b"NOVA_GAME");
-        // Root dir en sector 18
         pvd[158..162].copy_from_slice(&18u32.to_le_bytes());
         pvd[166..170].copy_from_slice(&2048u32.to_le_bytes());
 
-        // Directorio raíz en sector 18 apuntando a PSP_GAME en sector 19
         let mut root_dir = Vec::new();
         write_dir_record(&mut root_dir, 18, 2048, true, &[0]);
         write_dir_record(&mut root_dir, 19, 2048, true, b"PSP_GAME");
         iso[18 * 2048..18 * 2048 + root_dir.len()].copy_from_slice(&root_dir);
 
-        // Icono PNG de prueba en sector 20
         let fake_png = b"\x89PNG\r\n\x1a\nTEST_COVER";
         iso[20 * 2048..20 * 2048 + fake_png.len()].copy_from_slice(fake_png);
 
@@ -538,5 +664,38 @@ mod tests {
         assert!(result.icon_png_base64.is_some());
         let decoded = BASE64.decode(result.icon_png_base64.unwrap()).unwrap();
         assert_eq!(decoded, fake_png);
+    }
+
+    #[test]
+    fn streams_iso_file_ranges_and_lists_directories() {
+        let mut iso = vec![0u8; 24 * 2048];
+        let pvd = &mut iso[16 * 2048..17 * 2048];
+        pvd[0] = 0x01;
+        pvd[1..6].copy_from_slice(b"CD001");
+        pvd[158..162].copy_from_slice(&18u32.to_le_bytes());
+        pvd[166..170].copy_from_slice(&2048u32.to_le_bytes());
+
+        let mut root_dir = Vec::new();
+        write_dir_record(&mut root_dir, 18, 2048, true, &[0]);
+        write_dir_record(&mut root_dir, 19, 2048, true, b"USRDIR");
+        iso[18 * 2048..18 * 2048 + root_dir.len()].copy_from_slice(&root_dir);
+
+        // Archivo DATA.PAK en sectores 20..23 (6000 bytes) con marcador en offset 4500
+        let mut game_dir = Vec::new();
+        write_dir_record(&mut game_dir, 19, 2048, true, &[0]);
+        write_dir_record(&mut game_dir, 20, 6000, false, b"DATA.PAK;1");
+        iso[19 * 2048..19 * 2048 + game_dir.len()].copy_from_slice(&game_dir);
+        iso[20 * 2048 + 4500..20 * 2048 + 4508].copy_from_slice(b"STREAMOK");
+
+        let mut disc = DiscImage::open(Cursor::new(iso)).expect("open disc");
+        let dir_items = disc.list_dir("USRDIR").expect("list usrdir");
+        assert_eq!(dir_items.len(), 1);
+        assert_eq!(dir_items[0].name, "DATA.PAK");
+
+        let entry = disc.locate_entry("USRDIR/DATA.PAK").expect("locate");
+        let mut chunk = [0u8; 8];
+        let n = disc.read_range_at(entry.lba, entry.size as u64, 4500, &mut chunk).unwrap();
+        assert_eq!(n, 8);
+        assert_eq!(&chunk, b"STREAMOK");
     }
 }
