@@ -537,6 +537,16 @@ pub fn resolve_prx_ptr(raw_ptr: u32, base_bias: u32) -> u32 {
     }
 }
 
+/// Reubica una dirección virtual de sección o segmento `PT_LOAD` de un PRX (incluso cuando `vaddr == 0`).
+#[inline]
+pub fn rebase_prx_vaddr(vaddr: u32, base_bias: u32) -> u32 {
+    if base_bias == 0 || vaddr >= MAIN_RAM_BASE {
+        vaddr
+    } else {
+        vaddr.wrapping_add(base_bias)
+    }
+}
+
 /// Parsea la cabecera binaria `~PSP` (primeros 0x150 bytes).
 pub fn inspect_psp_header(bytes: &[u8]) -> Option<PspHeaderInfo> {
     if bytes.len() < 0x150 || !bytes.starts_with(b"~PSP") {
@@ -911,7 +921,7 @@ pub fn apply_mips_relocations(
     let ph_bases: Vec<u32> = elf
         .program_headers
         .iter()
-        .map(|ph| resolve_prx_ptr(ph.p_vaddr as u32, base_bias))
+        .map(|ph| rebase_prx_vaddr(ph.p_vaddr as u32, base_bias))
         .collect();
 
     let mut applied = 0usize;
@@ -1022,7 +1032,7 @@ pub fn parse_lib_ent_exports(elf: &Elf<'_>, base_bias: u32, cpu: &CpuCore) -> Ve
         if name != ".lib.ent" {
             continue;
         }
-        let sec_addr = resolve_prx_ptr(sh.sh_addr as u32, base_bias);
+        let sec_addr = rebase_prx_vaddr(sh.sh_addr as u32, base_bias);
         let sec_size = sh.sh_size as u32;
         let mut cursor = 0u32;
 
@@ -1164,9 +1174,9 @@ fn aes128_encrypt_block(rk: &[[u8; 16]; 11], block: &mut [u8; 16]) {
         block.swap(9, 13);
         block.swap(2, 10);
         block.swap(6, 14);
-        block.swap(3, 15);
-        block.swap(7, 11);
         block.swap(11, 15);
+        block.swap(7, 11);
+        block.swap(3, 7);
         if round < 10 {
             for col in 0..4 {
                 let c = col * 4;

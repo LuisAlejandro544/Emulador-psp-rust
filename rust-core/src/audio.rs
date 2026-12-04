@@ -966,7 +966,11 @@ pub fn parse_psmf_header(data: &[u8]) -> Option<PsmfHeaderInfo> {
         width: 480,
         height: 272,
         first_pts,
-        last_pts: last_pts.max(first_pts.saturating_add(90_000 * 3)),
+        last_pts: if last_pts > first_pts {
+            last_pts
+        } else {
+            first_pts.saturating_add(90_000 * 3)
+        },
     })
 }
 

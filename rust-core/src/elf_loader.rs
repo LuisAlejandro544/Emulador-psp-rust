@@ -15,7 +15,7 @@ use crate::hle::HleState;
 use crate::memory::{MAIN_RAM_BASE, USER_MEMORY_BASE};
 use crate::prx_loader::{
     ET_SCE_RELEXEC, UnwrappedBinary, apply_mips_relocations, parse_lib_ent_exports,
-    resolve_prx_ptr, unwrap_psp_binary,
+    rebase_prx_vaddr, resolve_prx_ptr, unwrap_psp_binary,
 };
 
 /// Resumen devuelto a Kotlin al cargar un ejecutable ELF32 / PRX en la memoria del emulador.
@@ -144,7 +144,12 @@ pub fn load_elf32_with_hle(
         0
     };
 
-    let entry_pc = resolve_prx_ptr(elf.entry as u32, base_bias);
+    let raw_entry = elf.entry as u32;
+    let entry_pc = if is_prx && raw_entry != u32::MAX {
+        rebase_prx_vaddr(raw_entry, base_bias)
+    } else {
+        resolve_prx_ptr(raw_entry, base_bias)
+    };
     cpu.memory.reset();
     cpu.reset(entry_pc);
 
@@ -232,7 +237,12 @@ pub fn load_prx_module(
     let name = psp_info
         .map(|i| i.mod_name)
         .unwrap_or_else(|| format!("prx_0x{load_addr:08X}"));
-    let entry_pc = resolve_prx_ptr(elf.entry as u32, base_bias);
+    let raw_entry = elf.entry as u32;
+    let entry_pc = if raw_entry == u32::MAX {
+        0
+    } else {
+        rebase_prx_vaddr(raw_entry, base_bias)
+    };
 
     log::info!(
         "PRX '{name}' cargado en 0x{load_addr:08X}..0x{highest_end:08X}: entry=0x{entry_pc:08X} gp=0x{gp:08X} exports={export_count} stubs={stubs_resolved} relocs={relocations_applied}"
@@ -255,7 +265,7 @@ fn extract_module_info_addr(elf: &Elf<'_>, base_bias: u32) -> Option<u32> {
         if let Some(sec_name) = elf.shdr_strtab.get_at(sh.sh_name)
             && sec_name == ".rodata.sceModuleInfo"
         {
-            return Some(resolve_prx_ptr(sh.sh_addr as u32, base_bias));
+            return Some(rebase_prx_vaddr(sh.sh_addr as u32, base_bias));
         }
     }
     None
@@ -275,7 +285,7 @@ fn map_program_segments(
         if ph.p_type != PT_LOAD {
             continue;
         }
-        let vaddr = resolve_prx_ptr(ph.p_vaddr as u32, base_bias);
+        let vaddr = rebase_prx_vaddr(ph.p_vaddr as u32, base_bias);
         let file_off = ph.p_offset as usize;
         let file_sz = ph.p_filesz as usize;
         let mem_sz = ph.p_memsz as usize;
@@ -310,7 +320,7 @@ fn extract_module_gp(elf: &Elf<'_>, base_bias: u32, cpu: &CpuCore) -> Option<u32
             && sec_name == ".rodata.sceModuleInfo"
             && sh.sh_size >= 0x28
         {
-            let info_addr = resolve_prx_ptr(sh.sh_addr as u32, base_bias);
+            let info_addr = rebase_prx_vaddr(sh.sh_addr as u32, base_bias);
             let gp = cpu.memory.read_u32(info_addr.wrapping_add(0x24));
             if gp != 0 {
                 return Some(resolve_prx_ptr(gp, base_bias));
@@ -334,7 +344,7 @@ fn patch_elf_stubs(
         if sec_name != ".lib.stub" {
             continue;
         }
-        let sec_addr = resolve_prx_ptr(sh.sh_addr as u32, base_bias);
+        let sec_addr = rebase_prx_vaddr(sh.sh_addr as u32, base_bias);
         let sec_size = sh.sh_size as u32;
         let mut cursor = 0u32;
 
