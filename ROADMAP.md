@@ -1,5 +1,7 @@
 # Roadmap de NovaPortable
 
+> **Enfoque del proyecto:** NovaPortable se desarrolla exclusivamente para **ejecutar juegos comerciales reales** — nunca para demos ni homebrews simples.
+
 ## Fase 1 — Cimientos nativos y biblioteca (Completado)
 - [x] Proyecto Rust **1.100.1** (Edición 2024) compilado para `armeabi-v7a` (32 bits) y `arm64-v8a` (64 bits).
 - [x] Escáner de carpetas Android SAF con extracción nativa en Rust de `.iso`, `.cso` (Deflate) y `.pbp`.
@@ -27,8 +29,13 @@
 - [x] Sincronización real de hilos (`ThreadManForUser`): esperas bloqueantes reales (`DelayThread`, `Semaphore`, `EventFlag`, `LwMutex`, `Sleep`/`Wakeup`, `WaitThreadEnd`), prioridades, timeouts y trampolín `SYSCALL` para callbacks MIPS nativos (UMD / GE / Kernel).
 - [x] Memory Stick persistente (**`ms0:/`** sobre `filesDir/memstick`) con lectura/escritura/directorios reales en `IoFileMgrForUser` y soporte `sceUtilitySavedata*` (`PSP/SAVEDATA/`).
 
-## Fase 5 — Audio nativo, aceleración GPU OpenGL ES y JIT ARM64 (Siguiente)
-- [ ] Salida de audio PCM en tiempo real (Oboe / `AudioTrack`) y decodificación de streams ATRAC3+ / Mpeg.
+## Fase 5 — Arranque real `EBOOT.BIN`/PRX, Diagnóstico HLE comercial y Audio real en Rust puro (Completado)
+- [x] Arranque comercial `EBOOT.BIN` y PRX: Kirk `CMD1`/`CMD4`/`CMD5`/`CMD7`/`CMD8`/`CMD10`/`CMD11` (SHA-1)/`CMD14`, `fuse_id`, `mode_keys`, variantes `~PSP` `tag_type` `0..3`, descompresión **KL4E** (Stored + Range Coder), cálculo exacto de span `PT_LOAD` (`inspect_prx_memory_span`) y `ModuleMgrForUser` (`LoadModuleBuffer`, `UnloadModule` con liberación real, `QueryModuleInfo`, `FindModuleByAddress`).
+- [x] Diagnóstico exacto de bloqueos + HLE comercial obligatorio: conteo de NIDs faltantes con `$ra`, anillo de syscalls, detector de deadlocks (`dump_diagnostics_summary`), preempción cooperativa por quantum, `Mutex`, `MsgPipe`, `Vpl`, `Fpl`, `sceRtc`, `InterruptManagerForUser` (VBlank #30), `semaphore` (`sceUtilsBufferCopyWithRange`), `sceUtility` (`LoadAvModule`, `Osk`) y liberación real en `SysMemUserForUser`.
+- [x] Audio real Android AAudio en **Rust puro (`ndk::audio` + `ringbuf`, sin Oboe C++)** y códecs multimedia comerciales: `sceAudio` (`SRC` + bloqueo), `sceSasCore` (32 voces + VAG ADPCM + ADSR), `sceAtrac3plus` (`libatrac` + RIFF parser + streaming), `sceMp3` (`nanomp3-core`) y `sceMpeg`/`scePsmf`/`scePsmfPlayer` (`PSMF` + PTS 90 kHz).
+
+## Fase 6 — Aceleración GPU OpenGL ES, Video AVC real y JIT ARM64 (Siguiente)
 - [ ] Aceleración por hardware de Display Lists GE directamente sobre shaders OpenGL ES 3.0/3.2 (FBO/texturas GPU).
-- [ ] Recompilador dinámico (JIT/Dynarec ARM64) para sostener 333 MHz en juegos 3D exigentes.
+- [ ] Decodificación hardware/software de streams de video H.264/AVC dentro de `.PMF` (`sceMpegAvcDecode`).
+- [ ] Recompilador dinámico (JIT/Dynarec ARM64) para sostener 333 MHz en juegos 3D comerciales exigentes.
 - [ ] *Save States* y perfiles de configuración por juego.

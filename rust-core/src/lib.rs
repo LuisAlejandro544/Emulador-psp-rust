@@ -1,8 +1,10 @@
 //! Punto de entrada de la biblioteca nativa `nova_portable_core`.
 //! Expone funciones JNI seguras (usando `jni` 0.22 `EnvUnowned` + `ThrowRuntimeExAndDefault`)
-//! para conectar Kotlin/Compose con el escáner ISO/CSO/PBP, bus de memoria, cargador ELF32 + HLE,
-//! hilo dedicado de CPU MIPS32r2 con Delay Slots y salida de video EGL/OpenGL ES 3.0/3.2.
+//! para conectar Kotlin/Compose con el escáner ISO/CSO/PBP, bus de memoria, cargador ELF32/PRX + HLE,
+//! hilo dedicado de CPU MIPS32r2 con Delay Slots, salida de video EGL/OpenGL ES 3.0/3.2
+//! y salida de audio real Android AAudio en Rust puro (`ndk::audio` + `libatrac` + `nanomp3-core`).
 
+pub mod audio;
 pub mod cpu;
 pub mod cso;
 pub mod disc;
@@ -267,28 +269,33 @@ pub extern "system" fn Java_com_novaportable_app_nativebridge_RustCoreBridge_nat
 
 /// Adjunta una superficie nativa `android.view.Surface` desde `SurfaceView` para renderizar
 /// con OpenGL ES 3.2 (fallback automático a OpenGL ES 3.0) sin usar Canvas.
+/// En `jni` 0.22, `Env` ya no expone `get_raw()`, por lo que se obtiene el puntero crudo
+/// directamente mediante `EnvUnowned::as_raw()` antes de construir `ANativeWindow`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_novaportable_app_nativebridge_RustCoreBridge_nativeAttachSurface<'local>(
-    mut unowned_env: EnvUnowned<'local>,
+    unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
     surface: JObject<'local>,
 ) {
     init_android_logging();
-    let _ = unowned_env.with_env(|env| -> jni::errors::Result<()> {
-        #[cfg(target_os = "android")]
-        {
-            let env_ptr = env.get_raw();
-            let surface_ptr = surface.as_raw();
-            if let Some(native_win) =
-                unsafe { ndk::native_window::NativeWindow::from_surface(env_ptr as *mut _, surface_ptr as *mut _) }
-            {
-                video::android_gles::attach_native_window(native_win, global_runtime());
+    #[cfg(target_os = "android")]
+    {
+        let env_ptr = unowned_env.as_raw();
+        let surface_ptr = surface.as_raw();
+        if !env_ptr.is_null()
+            && !surface_ptr.is_null()
+            && let Some(native_win) = unsafe {
+                ndk::native_window::NativeWindow::from_surface(
+                    env_ptr as *mut _,
+                    surface_ptr as *mut _,
+                )
             }
+        {
+            video::android_gles::attach_native_window(native_win, global_runtime());
         }
-        #[cfg(not(target_os = "android"))]
-        let _ = (env, surface);
-        Ok(())
-    });
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (unowned_env, surface);
 }
 
 /// Actualiza las dimensiones del viewport OpenGL ES cuando cambia el tamaño del `SurfaceView`.

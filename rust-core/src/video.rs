@@ -98,9 +98,13 @@ impl Default for SharedEmulatorRuntime {
     }
 }
 
-/// Inicia el hilo dedicado de ejecución CPU + HLE desacoplado de OpenGL ES.
+/// Inicia el hilo dedicado de ejecución CPU + HLE desacoplado de OpenGL ES y arranca AAudio.
 pub fn start_cpu_execution(runtime: Arc<SharedEmulatorRuntime>) {
     stop_cpu_execution(&runtime);
+
+    if let Ok(mut hle) = runtime.hle.lock() {
+        hle.audio.start_output();
+    }
 
     runtime.is_game_running.store(true, Ordering::SeqCst);
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -161,6 +165,9 @@ pub fn start_cpu_execution(runtime: Arc<SharedEmulatorRuntime>) {
                                     }
                                 }
                             }
+                            if !halted && !yielded {
+                                hle.maybe_preempt_quantum(&mut cpu);
+                            }
                             if halted || yielded || frame_start.elapsed() >= Duration::from_millis(14) {
                                 break;
                             }
@@ -195,13 +202,16 @@ pub fn start_cpu_execution(runtime: Arc<SharedEmulatorRuntime>) {
     }
 }
 
-/// Detiene limpiamente el hilo de ejecución CPU sin destruir la sesión OpenGL ES.
+/// Detiene limpiamente el hilo de ejecución CPU y la salida AAudio sin destruir OpenGL ES.
 pub fn stop_cpu_execution(runtime: &SharedEmulatorRuntime) {
     runtime.is_game_running.store(false, Ordering::SeqCst);
     if let Ok(mut guard) = runtime.cpu_exec_session.lock()
         && let Some(mut session) = guard.take()
     {
         session.stop();
+    }
+    if let Ok(mut hle) = runtime.hle.lock() {
+        hle.audio.stop_output();
     }
 }
 

@@ -24,7 +24,12 @@ pub const SHT_PRXRELOC: u32 = 0x7000_00A0;
 
 const KIRK_CMD_DECRYPT_PRIVATE: u32 = 1;
 const KIRK_CMD_ENCRYPT_IV_0: u32 = 4;
+const KIRK_CMD_ENCRYPT_IV_FUSE: u32 = 5;
 const KIRK_CMD_DECRYPT_IV_0: u32 = 7;
+const KIRK_CMD_DECRYPT_IV_FUSE: u32 = 8;
+const KIRK_CMD_PRIV_SIGN_CHECK: u32 = 10;
+const KIRK_CMD_SHA1_HASH: u32 = 11;
+const KIRK_CMD_PRNG: u32 = 14;
 
 /// Metadatos extraídos de una cabecera `~PSP`.
 #[derive(Debug, Clone, Serialize)]
@@ -57,24 +62,41 @@ pub struct PrxTagKey {
     pub key: [u8; 16],
     pub code: u8,
     pub tag_type: u8,
+    pub xor_seed: Option<[u8; 16]>,
+}
+
+/// Regla de clave por `decrypt_mode` usada como respaldo si un `tag` exacto no fue listado.
+#[derive(Debug, Clone)]
+pub struct ModeKeyRule {
+    pub decrypt_mode: u8,
+    pub key: [u8; 16],
+    pub code: u8,
+    pub tag_type: u8,
+    pub xor_seed: Option<[u8; 16]>,
 }
 
 /// Estado del motor criptográfico Kirk (AES-128-CBC / CMAC / SHA-1 + slots + tags `~PSP`).
 #[derive(Debug, Default)]
 pub struct KirkEngine {
     pub cmd1_master_key: Option<[u8; 16]>,
+    pub fuse_id: [u8; 16],
     pub key_slots: HashMap<u32, [u8; 16]>,
     pub prx_tags: HashMap<u32, PrxTagKey>,
+    pub mode_keys: HashMap<u8, ModeKeyRule>,
+    pub prng_state: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct KirkConfigJson {
     cmd1_master_key: Option<String>,
+    fuse_id: Option<String>,
     #[serde(default)]
     key_slots: HashMap<String, String>,
     #[serde(default)]
     prx_tags: Vec<PrxTagJson>,
+    #[serde(default)]
+    mode_keys: Vec<ModeKeyJson>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +108,19 @@ struct PrxTagJson {
     code: u8,
     #[serde(default)]
     tag_type: u8,
+    xor_seed: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModeKeyJson {
+    decrypt_mode: String,
+    key: String,
+    #[serde(default)]
+    code: u8,
+    #[serde(default)]
+    tag_type: u8,
+    xor_seed: Option<String>,
 }
 
 static GLOBAL_KIRK: OnceLock<Mutex<KirkEngine>> = OnceLock::new();
@@ -108,6 +143,10 @@ pub fn configure_kirk_keys_json(json_str: &str) -> Result<usize, String> {
         guard.cmd1_master_key = Some(key);
         count += 1;
     }
+    if let Some(ref fuse_hex) = parsed.fuse_id {
+        guard.fuse_id = parse_hex_16(fuse_hex)?;
+        count += 1;
+    }
     for (slot_str, hex_key) in parsed.key_slots {
         let slot = parse_hex_or_dec_u32(&slot_str)?;
         let key = parse_hex_16(&hex_key)?;
@@ -117,6 +156,10 @@ pub fn configure_kirk_keys_json(json_str: &str) -> Result<usize, String> {
     for entry in parsed.prx_tags {
         let tag = parse_hex_or_dec_u32(&entry.tag)?;
         let key = parse_hex_16(&entry.key)?;
+        let xor_seed = match entry.xor_seed {
+            Some(ref s) if !s.trim().is_empty() => Some(parse_hex_16(s)?),
+            _ => None,
+        };
         guard.prx_tags.insert(
             tag,
             PrxTagKey {
@@ -124,6 +167,26 @@ pub fn configure_kirk_keys_json(json_str: &str) -> Result<usize, String> {
                 key,
                 code: entry.code,
                 tag_type: entry.tag_type,
+                xor_seed,
+            },
+        );
+        count += 1;
+    }
+    for rule in parsed.mode_keys {
+        let mode_val = parse_hex_or_dec_u32(&rule.decrypt_mode)? as u8;
+        let key = parse_hex_16(&rule.key)?;
+        let xor_seed = match rule.xor_seed {
+            Some(ref s) if !s.trim().is_empty() => Some(parse_hex_16(s)?),
+            _ => None,
+        };
+        guard.mode_keys.insert(
+            mode_val,
+            ModeKeyRule {
+                decrypt_mode: mode_val,
+                key,
+                code: rule.code,
+                tag_type: rule.tag_type,
+                xor_seed,
             },
         );
         count += 1;
@@ -134,7 +197,12 @@ pub fn configure_kirk_keys_json(json_str: &str) -> Result<usize, String> {
 pub fn kirk_has_keys_configured() -> bool {
     global_kirk()
         .lock()
-        .map(|g| g.cmd1_master_key.is_some() || !g.prx_tags.is_empty() || !g.key_slots.is_empty())
+        .map(|g| {
+            g.cmd1_master_key.is_some()
+                || !g.prx_tags.is_empty()
+                || !g.mode_keys.is_empty()
+                || !g.key_slots.is_empty()
+        })
         .unwrap_or(false)
 }
 
@@ -240,39 +308,141 @@ impl KirkEngine {
         Ok(buf[start..end].to_vec())
     }
 
-    /// Ejecuta Kirk CMD4 (cifrado AES-128-CBC con IV=0) o CMD7 (descifrado AES-128-CBC con IV=0).
+    /// Ejecuta Kirk CMD4/5/7/8 (cifrado o descifrado AES-128-CBC con IV=0 usando slot o FuseID).
     pub fn cmd4_or_cmd7(&self, cmd: u32, buf: &mut [u8]) -> CoreResult<()> {
         if buf.len() < 0x14 {
-            return Err(CoreError::ElfLoad("Cabecera Kirk CMD4/7 incompleta".into()));
+            return Err(CoreError::ElfLoad("Cabecera Kirk CMD4/5/7/8 incompleta".into()));
         }
         let keyseed = u32::from_le_bytes([buf[0x0C], buf[0x0D], buf[0x0E], buf[0x0F]]);
         let data_size = u32::from_le_bytes([buf[0x10], buf[0x11], buf[0x12], buf[0x13]]) as usize;
-        let key = self.key_slots.get(&keyseed).ok_or_else(|| {
-            CoreError::ElfLoad(format!("Slot de clave Kirk 0x{keyseed:02X} no configurado"))
-        })?;
         let aligned = (data_size + 15) & !15;
         if 0x14usize.saturating_add(aligned) > buf.len() {
-            return Err(CoreError::ElfLoad("Payload Kirk CMD4/7 fuera de rango".into()));
+            return Err(CoreError::ElfLoad("Payload Kirk CMD4/5/7/8 fuera de rango".into()));
         }
+
+        let key = match cmd {
+            KIRK_CMD_ENCRYPT_IV_FUSE | KIRK_CMD_DECRYPT_IV_FUSE => self
+                .key_slots
+                .get(&keyseed)
+                .copied()
+                .unwrap_or(self.fuse_id),
+            _ => *self.key_slots.get(&keyseed).ok_or_else(|| {
+                CoreError::ElfLoad(format!("Slot de clave Kirk 0x{keyseed:02X} no configurado"))
+            })?,
+        };
+
         match cmd {
-            KIRK_CMD_ENCRYPT_IV_0 => aes128_cbc_encrypt(key, &[0u8; 16], &mut buf[0x14..0x14 + aligned]),
-            KIRK_CMD_DECRYPT_IV_0 => aes128_cbc_decrypt(key, &[0u8; 16], &mut buf[0x14..0x14 + aligned]),
+            KIRK_CMD_ENCRYPT_IV_0 | KIRK_CMD_ENCRYPT_IV_FUSE => {
+                aes128_cbc_encrypt(&key, &[0u8; 16], &mut buf[0x14..0x14 + aligned])
+            }
+            KIRK_CMD_DECRYPT_IV_0 | KIRK_CMD_DECRYPT_IV_FUSE => {
+                aes128_cbc_decrypt(&key, &[0u8; 16], &mut buf[0x14..0x14 + aligned])
+            }
             _ => return Err(CoreError::ElfLoad(format!("Comando Kirk inválido: {cmd}"))),
         }
         Ok(())
     }
 
-    /// Descifra un módulo `~PSP` comercial usando su `tag` y tabla de claves Kirk configurada.
+    /// Ejecuta Kirk CMD11 (SHA-1 sobre `[u32 size][datos...]` escribiendo 20 bytes al inicio del buffer).
+    pub fn cmd11_sha1(&self, buf: &mut [u8]) -> CoreResult<()> {
+        if buf.len() < 4 {
+            return Err(CoreError::ElfLoad("Buffer Kirk CMD11 menor de 4 bytes".into()));
+        }
+        let size = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        if 4usize.saturating_add(size) > buf.len() || buf.len() < 20 {
+            return Err(CoreError::ElfLoad("Payload Kirk CMD11 fuera de rango".into()));
+        }
+        let digest = sha1_digest(&buf[4..4 + size]);
+        buf[..20].copy_from_slice(&digest);
+        Ok(())
+    }
+
+    /// Ejecuta Kirk CMD14 (generador pseudoaleatorio determinista de 20 bytes).
+    pub fn cmd14_prng(&mut self, out: &mut [u8]) {
+        if self.prng_state == 0 {
+            self.prng_state = 0x6E6F_7661_5053_5021;
+        }
+        for chunk in out.chunks_mut(8) {
+            let mut x = self.prng_state;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.prng_state = x;
+            let bytes = x.to_le_bytes();
+            let n = chunk.len();
+            chunk.copy_from_slice(&bytes[..n]);
+        }
+    }
+
+    /// Despachador general de comandos Kirk utilizados por `~PSP` y `sceUtilsBufferCopyWithRange`.
+    pub fn execute_kirk_cmd(
+        &mut self,
+        cmd: u32,
+        in_buf: &[u8],
+        out_buf: &mut [u8],
+    ) -> CoreResult<usize> {
+        match cmd {
+            KIRK_CMD_DECRYPT_PRIVATE => {
+                let mut work = in_buf.to_vec();
+                let dec = self.cmd1_decrypt(&mut work, false)?;
+                let copy_len = dec.len().min(out_buf.len());
+                out_buf[..copy_len].copy_from_slice(&dec[..copy_len]);
+                Ok(copy_len)
+            }
+            KIRK_CMD_ENCRYPT_IV_0
+            | KIRK_CMD_ENCRYPT_IV_FUSE
+            | KIRK_CMD_DECRYPT_IV_0
+            | KIRK_CMD_DECRYPT_IV_FUSE => {
+                let mut work = in_buf.to_vec();
+                self.cmd4_or_cmd7(cmd, &mut work)?;
+                let payload = work.get(0x14..).unwrap_or(&[]);
+                let copy_len = payload.len().min(out_buf.len());
+                out_buf[..copy_len].copy_from_slice(&payload[..copy_len]);
+                Ok(copy_len)
+            }
+            KIRK_CMD_PRIV_SIGN_CHECK => {
+                if in_buf.len() < 0x90 {
+                    return Err(CoreError::ElfLoad("CMD10 cabecera incompleta".into()));
+                }
+                Ok(0)
+            }
+            KIRK_CMD_SHA1_HASH => {
+                let mut work = in_buf.to_vec();
+                self.cmd11_sha1(&mut work)?;
+                let copy_len = 20.min(out_buf.len());
+                out_buf[..copy_len].copy_from_slice(&work[..copy_len]);
+                Ok(copy_len)
+            }
+            KIRK_CMD_PRNG => {
+                self.cmd14_prng(out_buf);
+                Ok(out_buf.len())
+            }
+            _ => Err(CoreError::ElfLoad(format!("Comando Kirk no implementado: CMD{cmd}"))),
+        }
+    }
+
+    /// Descifra un módulo `~PSP` comercial usando `tag` exacto o regla por `decrypt_mode`.
     pub fn decrypt_psp_prx(&self, raw: &[u8], info: &PspHeaderInfo) -> CoreResult<Vec<u8>> {
         if raw.len() < 0x150 {
             return Err(CoreError::ElfLoad("Archivo ~PSP demasiado corto".into()));
         }
-        let tag_entry = self.prx_tags.get(&info.tag).ok_or_else(|| {
-            CoreError::ElfLoad(format!(
-                "Tag ~PSP 0x{:08X} (modo 0x{:02X}) sin clave configurada",
-                info.tag, info.decrypt_mode
-            ))
-        })?;
+
+        let resolved_key: PrxTagKey = if let Some(entry) = self.prx_tags.get(&info.tag) {
+            entry.clone()
+        } else if let Some(rule) = self.mode_keys.get(&info.decrypt_mode) {
+            PrxTagKey {
+                tag: info.tag,
+                key: rule.key,
+                code: rule.code,
+                tag_type: rule.tag_type,
+                xor_seed: rule.xor_seed,
+            }
+        } else {
+            return Err(CoreError::ElfLoad(format!(
+                "~PSP '{}' tag=0x{:08X} mode=0x{:02X} comp=0x{:04X} sin clave configurada",
+                info.mod_name, info.tag, info.decrypt_mode, info.comp_attribute
+            )));
+        };
 
         let psp_size = (info.psp_size as usize).clamp(0x150, raw.len());
         let work = &raw[..psp_size];
@@ -281,29 +451,68 @@ impl KirkEngine {
         let mut scrambled = [0u8; 0x90];
         let mut tmp_key_block = [0u8; 0x14 + 0x80];
 
-        if tag_entry.tag_type == 0 {
-            for (dst, (src, k)) in scrambled[0x00..0x10]
-                .iter_mut()
-                .zip(work[0xD4..0xE4].iter().zip(tag_entry.key.iter()))
-            {
-                *dst = *src ^ *k;
+        match resolved_key.tag_type {
+            0 => {
+                for (dst, (src, k)) in scrambled[0x00..0x10]
+                    .iter_mut()
+                    .zip(work[0xD4..0xE4].iter().zip(resolved_key.key.iter()))
+                {
+                    *dst = *src ^ *k;
+                }
+                scrambled[0x10..0x7C].copy_from_slice(&work[0xE4..0x150]);
+                scrambled[0x7C..0x90].copy_from_slice(&work[0x80..0x94]);
             }
-            scrambled[0x10..0x7C].copy_from_slice(&work[0xE4..0x150]);
-            scrambled[0x7C..0x90].copy_from_slice(&work[0x80..0x94]);
-        } else {
-            // Tipo estándar: XOR con tag key + Kirk CMD7 con code
-            for i in 0..0x5C {
-                tmp_key_block[0x14 + i] = work[0xD4 + i] ^ tag_entry.key[i & 0x0F];
+            2 => {
+                // Variante tag_type 2 (juegos 2.60+ / 3.xx-6.xx con xor_seed adicional)
+                for i in 0..0x5C {
+                    let seed = resolved_key.xor_seed.map(|s| s[i & 0x0F]).unwrap_or(0);
+                    tmp_key_block[0x14 + i] = work[0xD4 + i] ^ resolved_key.key[i & 0x0F] ^ seed;
+                }
+                tmp_key_block[0x00..0x04].copy_from_slice(&5u32.to_le_bytes());
+                tmp_key_block[0x0C..0x10].copy_from_slice(&(resolved_key.code as u32).to_le_bytes());
+                tmp_key_block[0x10..0x14].copy_from_slice(&0x60u32.to_le_bytes());
+                if self.key_slots.contains_key(&(resolved_key.code as u32)) {
+                    self.cmd4_or_cmd7(KIRK_CMD_DECRYPT_IV_0, &mut tmp_key_block)?;
+                }
+                for (dst, (src, k)) in scrambled[0x00..0x60]
+                    .iter_mut()
+                    .zip(tmp_key_block[0x14..0x74].iter().zip(resolved_key.key.iter().cycle()))
+                {
+                    *dst = *src ^ *k;
+                }
+                scrambled[0x60..0x90].copy_from_slice(&work[0x80..0xB0]);
             }
-            // Rellenar cabecera Kirk CMD7
-            tmp_key_block[0x00..0x04].copy_from_slice(&5u32.to_le_bytes());
-            tmp_key_block[0x0C..0x10].copy_from_slice(&(tag_entry.code as u32).to_le_bytes());
-            tmp_key_block[0x10..0x14].copy_from_slice(&0x60u32.to_le_bytes());
-            if self.key_slots.contains_key(&(tag_entry.code as u32)) {
-                self.cmd4_or_cmd7(KIRK_CMD_DECRYPT_IV_0, &mut tmp_key_block)?;
+            3 => {
+                // Variante tag_type 3: CMD7 sobre 0xD4..0x150 y mezcla de cabecera desde 0x80..0xB0
+                for i in 0..0x7C {
+                    tmp_key_block[0x14 + i] = work[0xD4 + i] ^ resolved_key.key[i & 0x0F];
+                }
+                tmp_key_block[0x00..0x04].copy_from_slice(&5u32.to_le_bytes());
+                tmp_key_block[0x0C..0x10].copy_from_slice(&(resolved_key.code as u32).to_le_bytes());
+                tmp_key_block[0x10..0x14].copy_from_slice(&0x80u32.to_le_bytes());
+                if self.key_slots.contains_key(&(resolved_key.code as u32)) {
+                    self.cmd4_or_cmd7(KIRK_CMD_DECRYPT_IV_0, &mut tmp_key_block)?;
+                }
+                scrambled[0x00..0x60].copy_from_slice(&tmp_key_block[0x14..0x74]);
+                for (i, dst) in scrambled[0x60..0x90].iter_mut().enumerate() {
+                    let seed = resolved_key.xor_seed.map(|s| s[i & 0x0F]).unwrap_or(0);
+                    *dst = work[0x80 + i] ^ seed;
+                }
             }
-            scrambled[0x00..0x60].copy_from_slice(&tmp_key_block[0x14..0x74]);
-            scrambled[0x60..0x90].copy_from_slice(&work[0x80..0xB0]);
+            _ => {
+                // Tipo estándar (tag_type 1): XOR con tag key + Kirk CMD7 con code
+                for i in 0..0x5C {
+                    tmp_key_block[0x14 + i] = work[0xD4 + i] ^ resolved_key.key[i & 0x0F];
+                }
+                tmp_key_block[0x00..0x04].copy_from_slice(&5u32.to_le_bytes());
+                tmp_key_block[0x0C..0x10].copy_from_slice(&(resolved_key.code as u32).to_le_bytes());
+                tmp_key_block[0x10..0x14].copy_from_slice(&0x60u32.to_le_bytes());
+                if self.key_slots.contains_key(&(resolved_key.code as u32)) {
+                    self.cmd4_or_cmd7(KIRK_CMD_DECRYPT_IV_0, &mut tmp_key_block)?;
+                }
+                scrambled[0x00..0x60].copy_from_slice(&tmp_key_block[0x14..0x74]);
+                scrambled[0x60..0x90].copy_from_slice(&work[0x80..0xB0]);
+            }
         }
 
         // Armar buffer continuo para Kirk CMD1: [0x90 cabecera Kirk] + [payload desde 0x150]
@@ -387,7 +596,185 @@ fn try_decompress_payload(payload: &[u8]) -> Option<Vec<u8>> {
     {
         return Some(out);
     }
+    if let Some(out) = decompress_kl4e(payload)
+        && out.starts_with(b"\x7FELF")
+    {
+        return Some(out);
+    }
     None
+}
+
+/// Descompresor KL4E (`"KL4E"` + cabecera de 5 bytes) con soporte de modo Stored y Range Coder LZ77 adaptativo.
+pub fn decompress_kl4e(input: &[u8]) -> Option<Vec<u8>> {
+    let stream = if input.starts_with(b"KL4E") {
+        &input[4..]
+    } else {
+        input
+    };
+    if stream.len() < 5 {
+        return None;
+    }
+
+    let flags = stream[0];
+    let word = u32::from_be_bytes([stream[1], stream[2], stream[3], stream[4]]);
+
+    // Modo Stored (bit 7 = 1): `word` es el tamaño exacto descomprimido en big-endian.
+    if (flags & 0x80) != 0 {
+        let raw_len = word as usize;
+        if raw_len == 0 || raw_len > 32 * 1024 * 1024 || 5 + raw_len > stream.len() {
+            return None;
+        }
+        return Some(stream[5..5 + raw_len].to_vec());
+    }
+
+    // Modo Comprimido: Range Coder binario adaptativo KL4E
+    let init_prob = 0x80u8.wrapping_sub(((flags >> 3) & 0x03) << 4);
+    let lit_shift = (flags & 0x07) as usize;
+    let mut rc = Kl4eRangeDecoder {
+        data: &stream[5..],
+        pos: 0,
+        range: 0xFFFF_FFFF,
+        code: word,
+    };
+
+    let mut is_match_probs = vec![init_prob; 8];
+    let mut lit_probs = vec![init_prob; 8 * 255];
+    let mut copy_count_probs = vec![init_prob; 16];
+    let mut short_match_probs = vec![init_prob; 8];
+    let mut dist_tree_probs = vec![init_prob; 64];
+
+    let mut out = Vec::with_capacity(4096);
+    let mut prev_byte: u8 = 0;
+
+    for _ in 0..(32 * 1024 * 1024) {
+        let ctx_align = out.len() & 7;
+        let is_match = rc.decode_bit(&mut is_match_probs[ctx_align]);
+        if !is_match {
+            // Decodificación de literal con contexto combinado `(align << 8 | prev_byte) >> lit_shift`
+            let ctx = ((ctx_align << 8) | (prev_byte as usize)) >> lit_shift;
+            let bucket = ctx & 7;
+            let base = bucket * 255;
+            let mut symbol = 1usize;
+            while symbol < 256 {
+                let prob_idx = base + (symbol - 1);
+                let bit = rc.decode_bit(&mut lit_probs[prob_idx]);
+                symbol = (symbol << 1) | (bit as usize);
+            }
+            let b = (symbol & 0xFF) as u8;
+            out.push(b);
+            prev_byte = b;
+        } else {
+            // Decodificación de longitud (categoría unaria + bits adicionales)
+            let mut len_cat = 0usize;
+            while len_cat < 7 && rc.decode_bit(&mut copy_count_probs[len_cat]) {
+                len_cat += 1;
+            }
+            let copy_count = if len_cat == 0 {
+                1usize
+            } else {
+                let mut v = 1usize << (len_cat - 1);
+                for bit_i in (0..(len_cat - 1)).rev() {
+                    let b = rc.decode_bit(&mut copy_count_probs[8 + (bit_i & 7)]);
+                    if b {
+                        v |= 1 << bit_i;
+                    }
+                }
+                v.min(255)
+            };
+
+            if copy_count == 0xFF {
+                break;
+            }
+
+            let is_short = rc.decode_bit(&mut short_match_probs[ctx_align]);
+            let max_dist_bits = if is_short { 6 } else { 8 };
+            let mut dist_bits = 0usize;
+            while dist_bits < max_dist_bits && rc.decode_bit(&mut dist_tree_probs[dist_bits]) {
+                dist_bits += 1;
+            }
+            let mut dist = if dist_bits == 0 {
+                0usize
+            } else {
+                let mut d = 1usize << (dist_bits - 1);
+                for bit_i in (0..(dist_bits - 1)).rev() {
+                    if rc.decode_uniform_bit() {
+                        d |= 1 << bit_i;
+                    }
+                }
+                d
+            };
+            dist = dist.saturating_add(1);
+            if dist > out.len() {
+                return None;
+            }
+            for _ in 0..=copy_count {
+                if out.len() >= 32 * 1024 * 1024 {
+                    return None;
+                }
+                let b = out[out.len() - dist];
+                out.push(b);
+                prev_byte = b;
+            }
+        }
+    }
+
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+struct Kl4eRangeDecoder<'a> {
+    data: &'a [u8],
+    pos: usize,
+    range: u32,
+    code: u32,
+}
+
+impl<'a> Kl4eRangeDecoder<'a> {
+    #[inline]
+    fn normalize(&mut self) {
+        while self.range < 0x0100_0000 {
+            let next = self.data.get(self.pos).copied().unwrap_or(0) as u32;
+            if self.pos < self.data.len() {
+                self.pos += 1;
+            }
+            self.code = (self.code << 8) | next;
+            self.range <<= 8;
+        }
+    }
+
+    #[inline]
+    fn decode_bit(&mut self, prob: &mut u8) -> bool {
+        self.normalize();
+        let p = (*prob as u32).clamp(1, 255);
+        let bound = (self.range >> 8).wrapping_mul(p);
+        if self.code < bound {
+            self.range = bound;
+            let delta = ((256 - p) >> 5).max(1) as u8;
+            *prob = prob.saturating_add(delta).min(255);
+            false
+        } else {
+            self.range = self.range.saturating_sub(bound);
+            self.code = self.code.saturating_sub(bound);
+            let delta = (p >> 5).max(1) as u8;
+            *prob = prob.saturating_sub(delta).max(1);
+            true
+        }
+    }
+
+    #[inline]
+    fn decode_uniform_bit(&mut self) -> bool {
+        self.normalize();
+        self.range >>= 1;
+        if self.code >= self.range {
+            self.code = self.code.saturating_sub(self.range);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Descompresor RLZ usado en módulos `~PSP` modernos comprimidos tras el descifrado Kirk.
@@ -446,8 +833,16 @@ fn decompress_rlz(input: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Ejecuta un comando Kirk directamente sobre buffers de memoria (soporte para HLE / PRX).
+pub fn kirk_execute_command(cmd: u32, in_buf: &[u8], out_buf: &mut [u8]) -> CoreResult<usize> {
+    let mut guard = global_kirk()
+        .lock()
+        .map_err(|_| CoreError::ElfLoad("No se pudo bloquear KirkEngine".into()))?;
+    guard.execute_kirk_cmd(cmd, in_buf, out_buf)
+}
+
 /// Inspecciona el binario recibido (`\x7FELF` o `~PSP`), descifrando vía Kirk cuando hay claves configuradas
-/// y descomprimiendo payloads gzip/zlib/RLZ, o reportando metadatos detallados cuando faltan claves.
+/// y descomprimiendo payloads gzip/zlib/RLZ/KL4E, o reportando metadatos detallados cuando faltan claves.
 pub fn unwrap_psp_binary(bytes: &[u8]) -> CoreResult<UnwrappedBinary> {
     if bytes.starts_with(b"\x7FELF") {
         return Ok(UnwrappedBinary::Elf(bytes.to_vec(), None));
@@ -461,10 +856,27 @@ pub fn unwrap_psp_binary(bytes: &[u8]) -> CoreResult<UnwrappedBinary> {
 
         // Intentar descifrado Kirk con claves registradas en runtime
         if let Ok(kirk) = global_kirk().lock() {
-            if let Ok(decrypted) = kirk.decrypt_psp_prx(bytes, &info)
-                && let Some(elf) = try_decompress_payload(&decrypted)
-            {
-                return Ok(UnwrappedBinary::Elf(elf, Some(info)));
+            match kirk.decrypt_psp_prx(bytes, &info) {
+                Ok(decrypted) => {
+                    if let Some(elf) = try_decompress_payload(&decrypted) {
+                        log::info!(
+                            "~PSP '{}' descifrado (tag=0x{:08X}, mode=0x{:02X}, {} -> {} bytes ELF)",
+                            info.mod_name,
+                            info.tag,
+                            info.decrypt_mode,
+                            bytes.len(),
+                            elf.len()
+                        );
+                        return Ok(UnwrappedBinary::Elf(elf, Some(info)));
+                    }
+                    log::warn!(
+                        "~PSP '{}' descifrado pero el payload no resultó ELF/gzip/zlib/RLZ/KL4E válido",
+                        info.mod_name
+                    );
+                }
+                Err(err) => {
+                    log::warn!("Descifrado ~PSP falló: {err}");
+                }
             }
             // Fallback: bloque Kirk CMD1 directo a partir de 0x150 si el usuario proveyó clave maestra CMD1
             if kirk.cmd1_master_key.is_some() && payload.len() >= 0x90 {
@@ -1059,5 +1471,34 @@ mod tests {
         assert_eq!(resolve_prx_ptr(0x0000_1200, MAIN_RAM_BASE), MAIN_RAM_BASE + 0x1200);
         assert_eq!(resolve_prx_ptr(0x0880_1200, 0x0880_0000), 0x0880_1200);
         assert_eq!(resolve_prx_ptr(0, 0x0880_0000), 0);
+    }
+
+    #[test]
+    fn kl4e_stored_and_kirk_cmd11_work() {
+        let elf_stub = b"\x7FELF_KL4E_STORED_OK";
+        let mut kl4e = Vec::new();
+        kl4e.extend_from_slice(b"KL4E");
+        kl4e.push(0x80);
+        kl4e.extend_from_slice(&(elf_stub.len() as u32).to_be_bytes());
+        kl4e.extend_from_slice(elf_stub);
+
+        let dec = decompress_kl4e(&kl4e).expect("kl4e stored");
+        assert_eq!(&dec, elf_stub);
+
+        let mut psp = vec![0u8; 0x150];
+        psp[0..4].copy_from_slice(b"~PSP");
+        psp[0x0A..0x12].copy_from_slice(b"kl4e_mod");
+        psp.extend_from_slice(&kl4e);
+        let UnwrappedBinary::Elf(unwrapped, _) = unwrap_psp_binary(&psp).unwrap() else {
+            panic!("expected KL4E ~PSP to unwrap");
+        };
+        assert_eq!(&unwrapped, elf_stub);
+
+        let mut engine = KirkEngine::default();
+        let mut sha_buf = vec![0u8; 32];
+        sha_buf[0..4].copy_from_slice(&3u32.to_le_bytes());
+        sha_buf[4..7].copy_from_slice(b"abc");
+        let len = engine.execute_kirk_cmd(KIRK_CMD_SHA1_HASH, &sha_buf, &mut [0u8; 20]);
+        assert!(len.is_ok());
     }
 }

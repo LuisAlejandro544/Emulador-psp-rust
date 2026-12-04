@@ -37,9 +37,46 @@ pub struct LoadedPrxInfo {
     pub name: String,
     pub entry_pc: u32,
     pub gp: u32,
+    pub base_addr: u32,
     pub end_addr: u32,
+    pub modinfo_addr: u32,
     pub stubs_resolved: usize,
     pub relocations_applied: usize,
+}
+
+/// Calcula el tamaño exacto en RAM que requiere un ELF32/PRX (segmentos `PT_LOAD` + `.bss`)
+/// antes de reservar el bloque con `alloc_raw` en `ModuleMgrForUser`.
+pub fn inspect_prx_memory_span(bytes: &[u8]) -> CoreResult<u32> {
+    let elf_bytes = match unwrap_psp_binary(bytes)? {
+        UnwrappedBinary::Elf(raw, _) => raw,
+        UnwrappedBinary::EncryptedPsp(info) => {
+            return Err(CoreError::ElfLoad(format!(
+                "Módulo PRX '{}' cifrado (~PSP tag=0x{:08X}, mode=0x{:02X})",
+                info.mod_name, info.tag, info.decrypt_mode
+            )));
+        }
+    };
+    let elf = Elf::parse(&elf_bytes)
+        .map_err(|e| CoreError::ElfLoad(format!("Error inspeccionando span PRX: {e}")))?;
+
+    let mut min_vaddr = u32::MAX;
+    let mut max_end = 0u32;
+    for ph in &elf.program_headers {
+        if ph.p_type != PT_LOAD {
+            continue;
+        }
+        let vaddr = ph.p_vaddr as u32;
+        let end = vaddr.saturating_add(ph.p_memsz as u32);
+        min_vaddr = min_vaddr.min(vaddr);
+        max_end = max_end.max(end);
+    }
+
+    let raw_span = if min_vaddr == u32::MAX {
+        0x10_000u32
+    } else {
+        max_end.saturating_sub(min_vaddr).max(0x1000)
+    };
+    Ok((raw_span + 0x0FFF) & !0x0FFF)
 }
 
 /// Carga un ejecutable ELF32 en `CpuCore` sin resolver HLE externo (compatibilidad con tests).
@@ -62,6 +99,15 @@ pub fn load_elf32_with_hle(
     let (elf_bytes, psp_info) = match unwrap_psp_binary(bytes)? {
         UnwrappedBinary::Elf(raw, info) => (raw, info),
         UnwrappedBinary::EncryptedPsp(info) => {
+            log::warn!(
+                "~PSP cifrado bloqueando arranque: name='{}' tag=0x{:08X} mode=0x{:02X} elfSize={} pspSize={} sdk=0x{:08X}",
+                info.mod_name,
+                info.tag,
+                info.decrypt_mode,
+                info.elf_size,
+                info.psp_size,
+                info.devkit_version
+            );
             return Ok(LoadedElfReport {
                 loaded: false,
                 encrypted: true,
@@ -125,6 +171,10 @@ pub fn load_elf32_with_hle(
         .map(|i| format!("~PSP->{}", i.mod_name))
         .unwrap_or_else(|| if is_prx { "PRX".into() } else { "ELF32".into() });
 
+    log::info!(
+        "Ejecutable {tag} mapeado: entry=0x{entry_pc:08X} end=0x{highest_end:08X} segs={segments_loaded} relocs={relocs_applied} stubs={stubs_resolved}"
+    );
+
     Ok(LoadedElfReport {
         loaded: true,
         encrypted: false,
@@ -149,8 +199,8 @@ pub fn load_prx_module(
         UnwrappedBinary::Elf(raw, info) => (raw, info),
         UnwrappedBinary::EncryptedPsp(info) => {
             return Err(CoreError::ElfLoad(format!(
-                "Módulo PRX '{}' cifrado con ~PSP",
-                info.mod_name
+                "Módulo PRX '{}' cifrado con ~PSP (tag=0x{:08X}, mode=0x{:02X})",
+                info.mod_name, info.tag, info.decrypt_mode
             )));
         }
     };
@@ -171,8 +221,10 @@ pub fn load_prx_module(
     let (_, _, highest_end) = map_program_segments(&elf, &elf_bytes, base_bias, cpu)?;
     let relocations_applied = apply_mips_relocations(&elf, &elf_bytes, base_bias, cpu)?;
     let gp = extract_module_gp(&elf, base_bias, cpu).unwrap_or(cpu.regs[28]);
+    let modinfo_addr = extract_module_info_addr(&elf, base_bias).unwrap_or(0);
 
     let exports = parse_lib_ent_exports(&elf, base_bias, cpu);
+    let export_count = exports.len();
     hle.register_prx_exports(exports);
     let stubs_resolved = patch_elf_stubs(&elf, base_bias, cpu, hle);
     cpu.invalidate_icache();
@@ -180,15 +232,33 @@ pub fn load_prx_module(
     let name = psp_info
         .map(|i| i.mod_name)
         .unwrap_or_else(|| format!("prx_0x{load_addr:08X}"));
+    let entry_pc = resolve_prx_ptr(elf.entry as u32, base_bias);
+
+    log::info!(
+        "PRX '{name}' cargado en 0x{load_addr:08X}..0x{highest_end:08X}: entry=0x{entry_pc:08X} gp=0x{gp:08X} exports={export_count} stubs={stubs_resolved} relocs={relocations_applied}"
+    );
 
     Ok(LoadedPrxInfo {
         name,
-        entry_pc: resolve_prx_ptr(elf.entry as u32, base_bias),
+        entry_pc,
         gp,
+        base_addr: if base_bias != 0 { base_bias } else { load_addr },
         end_addr: highest_end,
+        modinfo_addr,
         stubs_resolved,
         relocations_applied,
     })
+}
+
+fn extract_module_info_addr(elf: &Elf<'_>, base_bias: u32) -> Option<u32> {
+    for sh in &elf.section_headers {
+        if let Some(sec_name) = elf.shdr_strtab.get_at(sh.sh_name)
+            && sec_name == ".rodata.sceModuleInfo"
+        {
+            return Some(resolve_prx_ptr(sh.sh_addr as u32, base_bias));
+        }
+    }
+    None
 }
 
 fn map_program_segments(
@@ -377,12 +447,12 @@ mod tests {
     fn detects_encrypted_psp_header_with_metadata() {
         let mut fake = vec![0u8; 0x160];
         fake[0..4].copy_from_slice(b"~PSP");
-        fake[0x0A..0x12].copy_from_slice(b"defjamny");
+        fake[0x0A..0x14].copy_from_slice(b"game_eboot");
         let mut cpu = CpuCore::new();
         let report = load_elf32_into_cpu(&fake, &mut cpu).expect("should report encrypted");
         assert!(!report.loaded);
         assert!(report.encrypted);
-        assert!(report.message.contains("defjamny"));
+        assert!(report.message.contains("game_eboot"));
     }
 
     #[test]

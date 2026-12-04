@@ -11,16 +11,17 @@
 ├── rust-core/
 │   ├── Cargo.toml                 # Dependencias Apache-2.0 / MIT / ISC
 │   └── src/
-│       ├── lib.rs                 # Puente JNI (jni 0.22, kirk_keys, ms0_root) y estado compartido Runtime
+│       ├── lib.rs                 # Puente JNI (jni 0.22, kirk_keys, ms0_root), módulo audio y Runtime
+│       ├── audio.rs               # AAudio en Rust puro (ndk::audio + ringbuf), SasCore/VAG, ATRAC3+, MP3 y PSMF/MPEG
 │       ├── error.rs               # Errores tipados con thiserror
 │       ├── memory.rs              # MemoryBus: Scratchpad, VRAM 2MB, RAM 64MB, formatos píxel y code_gen
 │       ├── cpu.rs                 # CPU MIPS32r2 + FPU COP1 + caché pre-decodificada 333 MHz
 │       ├── vfpu.rs                # Coprocesador vectorial VFPU (COP2): 8 matrices 4x4 y prefijos
 │       ├── ge.rs                  # Motor gráfico GE: cola Display Lists, matrices 3D, CLUT T4/T8 y VRAM
-│       ├── hle.rs                 # Subsistema HLE (Display, Ctrl, ThreadSync/Callbacks, ms0:/, Savedata, GE, UMD)
-│       ├── prx_loader.rs          # Motor Kirk ~PSP (AES-CBC/CMAC/SHA-1), gzip/zlib/RLZ y relocalizador PRX
-│       ├── elf_loader.rs          # Cargador ELF32/PRX MIPS sin doble sesgo, .lib.ent y .lib.stub
-│       ├── video.rs               # Hilo CPU dedicado + ticks HLE + EGL/OpenGL ES 3.0/3.2 (glow)
+│       ├── hle.rs                 # Subsistema HLE comercial (Sync, RTC, SubIntr, PRX, Audio/Códecs, ms0:/, Diagnósticos)
+│       ├── prx_loader.rs          # Motor Kirk ~PSP (CMD1/4/5/7/8/10/11/14, tags 0..3), KL4E/RLZ/gzip y PRX reloc
+│       ├── elf_loader.rs          # Cargador ELF32/PRX MIPS con span PT_LOAD exacto, .lib.ent y .lib.stub
+│       ├── video.rs               # Hilo CPU + preempción + lifecycle AAudio + EGL/OpenGL ES 3.0/3.2 (glow)
 │       ├── disc.rs                # DiscImage ISO/CSO en streaming real (caché dir, BOOT.BIN/EBOOT.BIN)
 │       ├── cso.rs                 # Descompresor de bloques Deflate CISO (flate2)
 │       ├── pbp.rs                 # Analizador contenedor PBP (SFO, PNG, DATA.PSP)
